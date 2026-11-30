@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import * as XLSX from "xlsx";
 
-import { requireReconWriter } from "@/lib/auth/guard";
+import { requirePermission } from "@/lib/auth/guard";
 import { toSpanishYappyStatus } from "@/lib/recon/bg/formatters";
 import type { BgYappyStatus } from "@/lib/recon/bg/types";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -10,7 +10,7 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ accountId: string }> },
 ) {
-  await requireReconWriter();
+  await requirePermission("recon:export");
   const { accountId } = await params;
   const url = new URL(request.url);
 

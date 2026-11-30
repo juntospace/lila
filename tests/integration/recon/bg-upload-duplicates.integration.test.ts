@@ -22,9 +22,10 @@ vi.mock("next/cache", () => ({
 }));
 
 vi.mock("@/lib/auth/guard", () => ({
-  requireReconWriter: vi.fn().mockResolvedValue({
+  requirePermission: vi.fn().mockResolvedValue({
     userId: "00000000-0000-0000-0000-000000000001",
-    role: "operator",
+    permissions: ["recon:view", "recon:write"],
+    roleLabels: ["Administrador"],
   }),
 }));
 

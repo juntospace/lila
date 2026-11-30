@@ -4,13 +4,14 @@ import { createServerClient } from "@supabase/ssr";
 import { publicEnv } from "@/lib/env";
 import type { Database } from "@/lib/supabase/types";
 
-const PROTECTED_PREFIXES = ["/", "/profile"];
 const PUBLIC_PREFIXES = ["/login", "/auth"];
 
 function isProtected(pathname: string) {
-  if (PUBLIC_PREFIXES.some((p) => pathname.startsWith(p))) return false;
+  if (PUBLIC_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))) {
+    return false;
+  }
   if (pathname.startsWith("/_next") || pathname.startsWith("/api")) return false;
-  return PROTECTED_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+  return true;
 }
 
 export async function updateSession(request: NextRequest) {

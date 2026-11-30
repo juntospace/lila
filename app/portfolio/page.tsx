@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 
 import { OperatorShell } from "@/components/patterns/OperatorShell";
-import { requireOperator } from "@/lib/auth/guard";
+import { hasSessionPermission, requirePermission } from "@/lib/auth/guard";
 import { getPortfolioClient } from "@/lib/portfolio/client";
 
 import { deleteSnapshotAction } from "./actions";
@@ -19,7 +19,9 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 export default async function PortfolioIndexPage() {
-  const session = await requireOperator();
+  const session = await requirePermission("portfolio:view");
+  const canWritePortfolio = hasSessionPermission(session, "portfolio:write");
+  const canExportPortfolio = hasSessionPermission(session, "portfolio:export");
   const supabase = await getPortfolioClient();
 
   const { data: snapshotsData, error: snapshotsError } = await supabase
@@ -103,7 +105,7 @@ export default async function PortfolioIndexPage() {
 
       <div className="space-y-8">
         {/* Ingest Panel */}
-        <PortfolioUploadPanel />
+        {canWritePortfolio ? <PortfolioUploadPanel /> : null}
 
         {/* Snapshots Table */}
         <div className="space-y-3">
@@ -207,27 +209,31 @@ export default async function PortfolioIndexPage() {
                         >
                           <Layers className="h-4 w-4" />
                         </Link>
-                        <a
-                          href={`/portfolio/collections/export?date=${s.snapshot_date}`}
-                          title="Descargar Excel .xlsx"
-                          className="rounded p-1 text-fg-muted hover:bg-bg-raised hover:text-emerald-600"
-                        >
-                          <Download className="h-4 w-4" />
-                        </a>
-                        <form
-                          action={async () => {
-                            "use server";
-                            await deleteSnapshotAction(s.id);
-                          }}
-                        >
-                          <button
-                            type="submit"
-                            title="Eliminar snapshot"
-                            className="rounded p-1 text-fg-muted hover:bg-rose-50 hover:text-rose-600"
+                        {canExportPortfolio ? (
+                          <a
+                            href={`/portfolio/collections/export?date=${s.snapshot_date}`}
+                            title="Descargar Excel .xlsx"
+                            className="rounded p-1 text-fg-muted hover:bg-bg-raised hover:text-emerald-600"
                           >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </form>
+                            <Download className="h-4 w-4" />
+                          </a>
+                        ) : null}
+                        {canWritePortfolio ? (
+                          <form
+                            action={async () => {
+                              "use server";
+                              await deleteSnapshotAction(s.id);
+                            }}
+                          >
+                            <button
+                              type="submit"
+                              title="Eliminar snapshot"
+                              className="rounded p-1 text-fg-muted hover:bg-rose-50 hover:text-rose-600"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </form>
+                        ) : null}
                       </div>
                     </td>
                   </tr>

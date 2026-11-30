@@ -7,6 +7,9 @@ const PublicEnvSchema = z.object({
 
 const ServerEnvSchema = PublicEnvSchema.extend({
   SUPABASE_SERVICE_ROLE_KEY: z.string().min(1),
+  RESEND_API_KEY: z.string().min(1).optional(),
+  EMAIL_FROM: z.string().min(1).optional(),
+  APP_BASE_URL: z.string().url().optional(),
 });
 
 export const publicEnv = PublicEnvSchema.parse({
@@ -18,5 +21,8 @@ export function serverEnv() {
   return ServerEnvSchema.parse({
     ...publicEnv,
     SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    RESEND_API_KEY: process.env.RESEND_API_KEY || undefined,
+    EMAIL_FROM: process.env.EMAIL_FROM || undefined,
+    APP_BASE_URL: process.env.APP_BASE_URL || undefined,
   });
 }

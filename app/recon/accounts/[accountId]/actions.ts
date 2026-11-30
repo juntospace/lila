@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 
-import { requireReconWriter } from "@/lib/auth/guard";
+import { requirePermission } from "@/lib/auth/guard";
 import {
   extractPRPayerName,
   normalizeName,
@@ -28,7 +28,7 @@ export type BackfillResult = {
 export async function backfillDvtoCodes(
   accountId: string,
 ): Promise<BackfillResult> {
-  await requireReconWriter();
+  await requirePermission("recon:write");
   const supabase = await createSupabaseServerClient();
 
   const { data: candidates, error } = await supabase
@@ -79,7 +79,7 @@ export async function recomputeAccountAction(
   accountId: string,
   options?: { windowDays?: number; fromDate?: string; fullLifetime?: boolean },
 ): Promise<RecomputeActionResult> {
-  const session = await requireReconWriter();
+  const session = await requirePermission("recon:write");
   const supabase = await createSupabaseServerClient();
 
   try {
@@ -184,7 +184,7 @@ export async function manuallyPairDA(args: {
   daTxnId: string;
   prTxnId: string;
 }): Promise<ManualPairResult> {
-  const session = await requireReconWriter();
+  const session = await requirePermission("recon:write");
   const supabase = await createSupabaseServerClient();
 
   // Sanity-check both rows belong to this account and are still
@@ -302,7 +302,7 @@ export async function confirmPendingPR(args: {
   prTxnId: string;
   justification: string;
 }): Promise<ConfirmPendingResult> {
-  const session = await requireReconWriter();
+  const session = await requirePermission("recon:write");
   const supabase = await createSupabaseServerClient();
 
   const justification = args.justification.trim();
@@ -400,7 +400,7 @@ export async function revertConfirmedPR(args: {
   prTxnId: string;
   justification: string;
 }): Promise<RevertConfirmedResult> {
-  const session = await requireReconWriter();
+  const session = await requirePermission("recon:write");
   const supabase = await createSupabaseServerClient();
 
   const justification = args.justification.trim();
@@ -516,7 +516,7 @@ export async function revertRejectedPR(args: {
   prTxnId: string;
   justification: string;
 }): Promise<RevertRejectedResult> {
-  const session = await requireReconWriter();
+  const session = await requirePermission("recon:write");
   const supabase = await createSupabaseServerClient();
 
   const justification = args.justification.trim();
@@ -649,7 +649,7 @@ export async function manuallyRejectPR(args: {
   daTxnId: string;
   justification: string;
 }): Promise<ManuallyRejectResult> {
-  const session = await requireReconWriter();
+  const session = await requirePermission("recon:write");
   const supabase = await createSupabaseServerClient();
 
   const justification = args.justification.trim();
@@ -794,7 +794,7 @@ export async function bulkConfirmPendingBatch(args: {
   railNativeRef: string;
   justification: string;
 }): Promise<BulkConfirmBatchResult> {
-  const session = await requireReconWriter();
+  const session = await requirePermission("recon:write");
   const supabase = await createSupabaseServerClient();
 
   const justification = args.justification.trim();
@@ -892,7 +892,7 @@ export async function bulkConfirmPRs(args: {
   prTxnIds: string[];
   justification: string;
 }): Promise<BulkConfirmPRsResult> {
-  const session = await requireReconWriter();
+  const session = await requirePermission("recon:write");
   const supabase = await createSupabaseServerClient();
 
   const justification = args.justification.trim();
@@ -994,7 +994,7 @@ export async function saveBgManualAssignment(args: {
   payerName?: string;
   loanRef?: string;
 }): Promise<{ status: "ok" | "error"; message?: string }> {
-  const session = await requireReconWriter();
+  const session = await requirePermission("recon:write");
   const supabase = await createSupabaseServerClient();
 
   const { error } = await supabase
@@ -1028,7 +1028,7 @@ export async function assignBgDepositPayerAction(args: {
   loanRef?: string;
   notes?: string;
 }): Promise<{ status: "ok" | "error"; message?: string }> {
-  const session = await requireReconWriter();
+  const session = await requirePermission("recon:write");
   const supabase = await createSupabaseServerClient();
 
   const trimmedPayer = args.payerName.trim();

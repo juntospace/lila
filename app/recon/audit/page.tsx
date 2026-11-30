@@ -8,7 +8,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/Card";
-import { requireReconWriter } from "@/lib/auth/guard";
+import { requirePermission } from "@/lib/auth/guard";
 import { formatDate, formatMinorUSD } from "@/lib/recon/format";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
@@ -59,7 +59,7 @@ export default async function ReconAuditPage({
 }: {
   searchParams: Promise<SearchParams>;
 }) {
-  const session = await requireReconWriter();
+  const session = await requirePermission("audit:view");
   const supabase = await createSupabaseServerClient();
   const params = await searchParams;
   const days = Math.min(

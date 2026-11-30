@@ -66,10 +66,18 @@ export async function updateProfile(
     return { status: "success", message: "Preview mode — changes not persisted." };
   }
 
+  const fullNameParts = parsed.data.full_name.trim().split(/\s+/);
+  const firstName = fullNameParts[0] ?? null;
+  const lastName = fullNameParts.length > 1 ? fullNameParts.slice(1).join(" ") : null;
+
   const supabase = await createSupabaseServerClient();
   const { error } = await supabase
     .from("user_profiles")
-    .update(parsed.data)
+    .update({
+      ...parsed.data,
+      first_name: firstName,
+      last_name: lastName,
+    })
     .eq("id", session.userId);
 
   if (error) {

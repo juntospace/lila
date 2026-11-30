@@ -14,7 +14,7 @@
 import { NextResponse } from "next/server";
 import * as XLSX from "xlsx";
 
-import { requireReconWriter } from "@/lib/auth/guard";
+import { requirePermission } from "@/lib/auth/guard";
 import { extractPRPayerName, reasonForDvtoCode } from "@/lib/recon/bac";
 import { formatDate, formatMinorUSD } from "@/lib/recon/format";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -26,7 +26,7 @@ const SAFETY_CAP = 200_000;
 const ID_CHUNK = 100;
 
 export async function GET(request: Request) {
-  await requireReconWriter();
+  await requirePermission("recon:export");
   const url = new URL(request.url);
   const stateParam = url.searchParams.get("state") ?? "rejected";
   const stateFilter: State | "all" = (STATES as readonly string[]).includes(

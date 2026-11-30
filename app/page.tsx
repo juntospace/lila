@@ -9,13 +9,30 @@ const STATS = [
   { label: "Overdue ≥ 7 days", value: "—", hint: "Portfolio" },
 ];
 
-export default async function HomePage() {
+export default async function HomePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
   const session = await requireOperator();
+  const { error } = await searchParams;
   const greeting = greetingFor(new Date());
-  const firstName = session.profile.full_name?.split(" ")[0] ?? session.email.split("@")[0];
+  const firstName =
+    session.profile.first_name ??
+    session.profile.full_name?.split(" ")[0] ??
+    session.email.split("@")[0];
 
   return (
     <OperatorShell session={session}>
+      {error === "insufficient_permission" || error === "insufficient_role" ? (
+        <div
+          role="alert"
+          className="mb-6 rounded-lg border border-warning/30 bg-warning-subtle px-4 py-3 text-sm text-warning"
+        >
+          No tienes los permisos necesarios para acceder a esa sección. Solicita acceso a un administrador.
+        </div>
+      ) : null}
+
       <header className="mb-8">
         <p className="text-sm text-fg-muted">{greeting},</p>
         <h1 className="mt-1 font-display text-3xl font-semibold tracking-tight">

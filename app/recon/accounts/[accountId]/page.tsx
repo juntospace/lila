@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { Card, CardBody, CardDescription, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Input } from "@/components/ui/Input";
 import { Label } from "@/components/ui/Label";
-import { requireReconWriter } from "@/lib/auth/guard";
+import { requirePermission } from "@/lib/auth/guard";
 import {
   extractPRPayerName,
   namesMatch,
@@ -118,7 +118,7 @@ export default async function AccountDetailPage({
   params: Promise<{ accountId: string }>;
   searchParams: Promise<SearchParams>;
 }) {
-  const session = await requireReconWriter();
+  const session = await requirePermission("recon:view");
   const { accountId } = await params;
   const sp = await searchParams;
 

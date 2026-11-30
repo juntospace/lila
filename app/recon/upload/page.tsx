@@ -3,7 +3,7 @@ import Link from "next/link";
 
 import { OperatorShell } from "@/components/patterns/OperatorShell";
 import { Card, CardBody, CardDescription, CardHeader, CardTitle } from "@/components/ui/Card";
-import { requireReconWriter } from "@/lib/auth/guard";
+import { requirePermission } from "@/lib/auth/guard";
 import { createSupabaseServerClient, createSupabaseServiceClient } from "@/lib/supabase/server";
 
 import { AddAccountForm } from "./add-account-form";
@@ -62,7 +62,7 @@ export default async function ReconUploadPage({
   const from = (page - 1) * perPage;
   const to = from + perPage - 1;
 
-  const session = await requireReconWriter();
+  const session = await requirePermission("recon:view");
   const supabase = await createSupabaseServerClient();
 
   const [{ data: accounts }, { data: recents, count: totalCount }] = await Promise.all([

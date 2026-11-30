@@ -48,7 +48,13 @@ const NOTIFICATIONS: Array<{
 
 const INITIAL: ProfileActionState = { status: "idle" };
 
-export function ProfileForm({ profile }: { profile: Profile }) {
+export function ProfileForm({
+  profile,
+  roleLabels = [],
+}: {
+  profile: Profile;
+  roleLabels?: string[];
+}) {
   const [state, formAction, isPending] = useActionState(updateProfile, INITIAL);
 
   return (
@@ -104,7 +110,15 @@ export function ProfileForm({ profile }: { profile: Profile }) {
 
         <div className="space-y-1.5">
           <Label htmlFor="role">Role</Label>
-          <Input id="role" value={profile.role.replace("_", " ")} disabled className="capitalize" />
+          <Input
+            id="role"
+            value={
+              roleLabels.length > 0
+                ? roleLabels.join(", ")
+                : profile.role.replace("_", " ")
+            }
+            disabled
+          />
           <p className="text-xs text-fg-subtle">Managed by an admin.</p>
         </div>
 

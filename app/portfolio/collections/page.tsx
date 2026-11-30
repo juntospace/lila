@@ -3,7 +3,7 @@ import { Suspense } from "react";
 import { BarChart3, UploadCloud } from "lucide-react";
 
 import { OperatorShell } from "@/components/patterns/OperatorShell";
-import { requireOperator } from "@/lib/auth/guard";
+import { requirePermission } from "@/lib/auth/guard";
 import { formatQualityWarnings } from "@/lib/portfolio/board";
 import { getPortfolioClient } from "@/lib/portfolio/client";
 import { loadCollectionsPlan } from "@/lib/portfolio/collections-loader";
@@ -131,7 +131,7 @@ async function CollectionsContent({
 export default async function PortfolioCollectionsPage({
   searchParams,
 }: CollectionsPageProps) {
-  const session = await requireOperator();
+  const session = await requirePermission("portfolio:view");
   const params = (await searchParams) ?? {};
   const entityCode = params.entity || "crediclaro";
   const targetDate = params.date;

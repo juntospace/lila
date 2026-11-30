@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
 
-import { requirePortfolioWriter } from "@/lib/auth/guard";
+import { requirePermission } from "@/lib/auth/guard";
 import { loadBoardDataset } from "@/lib/portfolio/board";
 import { getPortfolioClient } from "@/lib/portfolio/client";
 import { ingestSnapshot } from "@/lib/portfolio/ingest";
@@ -18,7 +18,7 @@ function sha256Hex(text: string): string {
 }
 
 export async function deleteSnapshotAction(snapshotId: string) {
-  await requirePortfolioWriter();
+  await requirePermission("portfolio:write");
   const supabase = await getPortfolioClient();
 
   const { error } = await supabase
@@ -37,7 +37,7 @@ export async function deleteSnapshotAction(snapshotId: string) {
 }
 
 export async function uploadPortfolioBackupAction(formData: FormData) {
-  const session = await requirePortfolioWriter();
+  const session = await requirePermission("portfolio:write");
   const supabase = await getPortfolioClient();
 
   const entityCode = (formData.get("entityCode") as string) || "crediclaro";

@@ -3,7 +3,7 @@ import { Suspense } from "react";
 import { Layers, UploadCloud } from "lucide-react";
 
 import { OperatorShell } from "@/components/patterns/OperatorShell";
-import { requireOperator } from "@/lib/auth/guard";
+import { requirePermission } from "@/lib/auth/guard";
 import { loadBoardDataset } from "@/lib/portfolio/board";
 import { getPortfolioClient } from "@/lib/portfolio/client";
 
@@ -122,7 +122,7 @@ async function BoardReportContent({
 export default async function PortfolioBoardPage({
   searchParams,
 }: BoardPageProps) {
-  const session = await requireOperator();
+  const session = await requirePermission("portfolio:view");
   const params = (await searchParams) ?? {};
   const entityCode = params.entity || "crediclaro";
   const targetDate = params.date;

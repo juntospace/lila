@@ -27,7 +27,7 @@ export function OperatorShell({
             LILA
           </Link>
         </div>
-        <SideNav />
+        <SideNav permissions={session.permissions} />
         <div className="border-t border-border-subtle p-3">
           <Link
             href="/profile"
@@ -40,8 +40,10 @@ export function OperatorShell({
               <span className="block truncate font-medium">
                 {session.profile.full_name ?? session.email.split("@")[0]}
               </span>
-              <span className="block truncate text-xs text-fg-subtle capitalize">
-                {session.profile.role.replace("_", " ")}
+              <span className="block truncate text-xs text-fg-subtle">
+                {session.roleLabels.length > 0
+                  ? session.roleLabels.join(", ")
+                  : "Sin rol"}
               </span>
             </span>
           </Link>

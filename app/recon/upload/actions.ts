@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import * as XLSX from "xlsx";
 import { z } from "zod";
 
-import { requireReconWriter } from "@/lib/auth/guard";
+import { requirePermission } from "@/lib/auth/guard";
 import { ingestBACFile, parseBACSheet, type IngestResult } from "@/lib/recon/bac";
 import { recomputeAccount } from "@/lib/recon/bac/recompute";
 import {
@@ -54,7 +54,7 @@ export async function createBankAccount(
   _prev: AccountActionState,
   formData: FormData,
 ): Promise<AccountActionState> {
-  await requireReconWriter();
+  await requirePermission("recon:write");
 
   const parsed = AccountSchema.safeParse({
     rail: formData.get("rail") ?? "bac",
@@ -155,7 +155,7 @@ export async function uploadStatement(
   _prev: UploadActionState,
   formData: FormData,
 ): Promise<UploadActionState> {
-  const session = await requireReconWriter();
+  const session = await requirePermission("recon:write");
 
   const parsed = UploadSchema.safeParse({
     account_id: formData.get("account_id"),
@@ -670,7 +670,7 @@ export type DeleteUploadResult = {
  * bad state, or ops want to re-run with newer code.
  */
 export async function deleteUpload(uploadId: string): Promise<DeleteUploadResult> {
-  await requireReconWriter();
+  await requirePermission("recon:write");
   const supabase = await createSupabaseServerClient();
 
   const { data: upload, error: lookupErr } = await supabase

@@ -5,7 +5,7 @@
 import { NextResponse } from "next/server";
 import * as XLSX from "xlsx";
 
-import { requireReconWriter } from "@/lib/auth/guard";
+import { requirePermission } from "@/lib/auth/guard";
 import { extractPRPayerName, reasonForDvtoCode } from "@/lib/recon/bac";
 import { formatDate, formatMinorUSD } from "@/lib/recon/format";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -16,7 +16,7 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ accountId: string }> },
 ) {
-  await requireReconWriter();
+  await requirePermission("recon:export");
   const { accountId } = await params;
   const url = new URL(request.url);
   const state = url.searchParams.get("state") ?? "all";

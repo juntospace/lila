@@ -34,7 +34,10 @@ export default async function ProfilePage() {
             </CardDescription>
           </CardHeader>
           <CardBody>
-            <ProfileForm profile={session.profile} />
+            <ProfileForm
+              profile={session.profile}
+              roleLabels={session.roleLabels}
+            />
           </CardBody>
         </Card>
       </div>

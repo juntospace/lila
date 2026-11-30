@@ -6,6 +6,10 @@ export type OperatorRole = Enums<"operator_role">;
 export type OperatorLanguage = Enums<"operator_language">;
 export type OperatorStatus = Enums<"operator_status">;
 
+export type RoleRow = Database["public"]["Tables"]["roles"]["Row"];
+export type PermissionRow = Database["public"]["Tables"]["permissions"]["Row"];
+export type UserRoleRow = Database["public"]["Tables"]["user_roles"]["Row"];
+
 /**
  * Shape contract for the `user_profiles.notification_prefs` jsonb column.
  * The DB stores it as raw json; this is the row-level invariant the app

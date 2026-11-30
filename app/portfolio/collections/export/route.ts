@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { requireOperator } from "@/lib/auth/guard";
+import { requirePermission } from "@/lib/auth/guard";
 import { getPortfolioClient } from "@/lib/portfolio/client";
 import { loadCollectionsPlan } from "@/lib/portfolio/collections-loader";
 import { generateCollectionsWorkbook } from "@/lib/portfolio/excel";
 
 export async function GET(request: NextRequest) {
-  await requireOperator();
+  await requirePermission("portfolio:export");
   const searchParams = request.nextUrl.searchParams;
   const targetDate = searchParams.get("date");
   const entityCode = searchParams.get("entity") || "crediclaro";

@@ -19,7 +19,7 @@ vi.mock("next/cache", () => ({
 }));
 
 vi.mock("@/lib/auth/guard", () => ({
-  requireReconWriter: requireReconWriterMock,
+  requirePermission: requireReconWriterMock,
 }));
 
 vi.mock("@/lib/supabase/server", () => ({
