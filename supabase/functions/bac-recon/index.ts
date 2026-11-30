@@ -177,7 +177,7 @@ export default {
       });
 
       const reportBytes = writeReport(res, stream, issues, feeTbl);
-      return new Response(reportBytes, {
+      return new Response(reportBytes as BodyInit, {
         headers: {
           ...corsHeaders,
           "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

@@ -2,7 +2,7 @@
 // Reloads all active statement, ACH detail, and Yappy exports from private storage,
 // re-runs full cross-file reconciliation, and synchronizes the canonical snapshot to the database.
 
-import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 import {
   detectAndParseBgFile,
@@ -61,7 +61,7 @@ export async function recomputeBgAccount(
   const { data: uploads, error: upErr } = await supabase
     .from("recon_uploads")
     .select(
-      "id, original_filename, storage_path, method, date_range_start, date_range_end, parsed_payload, parser_version",
+      "id, original_filename, storage_path, method, date_range_start, date_range_end, parsed_payload, parser_version, uploaded_at, created_at",
     )
     .eq("account_id", accountId)
     .order("created_at", { ascending: true });
@@ -95,11 +95,7 @@ export async function recomputeBgAccount(
   const achDetails: BgParsedAchDetail[] = [];
   const yappyReports: BgParsedYappyReport[] = [];
 
-  let adminSupabase = options?.storageClient;
-  if (!adminSupabase) {
-    const { getAdminClient } = await import("../_shared/auth.ts");
-    adminSupabase = getAdminClient();
-  }
+  const adminSupabase = options?.storageClient ?? supabase;
   const cachedMap = new Map<
     string,
     {
@@ -169,6 +165,15 @@ export async function recomputeBgAccount(
     } else if (parsed.fileType === "ach_detail") {
       achDetails.push(parsed);
     } else if (parsed.fileType === "yappy") {
+      const upTs = (up as { uploaded_at?: string | null; created_at?: string | null }).uploaded_at
+        ?? (up as { created_at?: string | null }).created_at
+        ?? null;
+      if (upTs && !parsed.uploadedAt) {
+        const dt = new Date(upTs);
+        if (!Number.isNaN(dt.getTime())) {
+          parsed.uploadedAt = dt;
+        }
+      }
       yappyReports.push(parsed);
     }
   }

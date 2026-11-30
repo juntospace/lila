@@ -23,7 +23,16 @@ export async function syncSnapshotToDatabase(
 ): Promise<SyncSnapshotResult> {
   const CHUNK_SIZE = 500;
 
-  // 1. Sync Coverage
+  // 1. Sync Coverage (replace stale dates cleanly)
+  const { error: delCovErr } = await supabase
+    .from("recon_bg_coverage")
+    .delete()
+    .eq("account_id", accountId);
+  if (delCovErr) {
+    console.error("Error clearing recon_bg_coverage:", delCovErr);
+    throw delCovErr;
+  }
+
   const allCoverageDates = Array.from(
     new Set([
       ...snapshot.coverageDays,
@@ -42,12 +51,25 @@ export async function syncSnapshotToDatabase(
 
   for (let i = 0; i < coverageInserts.length; i += CHUNK_SIZE) {
     const chunk = coverageInserts.slice(i, i + CHUNK_SIZE);
-    await supabase
+    const { error: covErr } = await supabase
       .from("recon_bg_coverage")
       .upsert(chunk, { onConflict: "account_id,coverage_date" });
+    if (covErr) {
+      console.error("Error upserting recon_bg_coverage:", covErr);
+      throw covErr;
+    }
   }
 
-  // 2. Sync ACH Batches
+  // 2. Sync ACH Batches (soft-delete obsolete snapshot rows before reactivating current ones)
+  const { error: deactBatchErr } = await supabase
+    .from("recon_bg_batches")
+    .update({ is_active: false })
+    .eq("account_id", accountId);
+  if (deactBatchErr) {
+    console.error("Error deactivating stale recon_bg_batches:", deactBatchErr);
+    throw deactBatchErr;
+  }
+
   const batchInserts = snapshot.batches.map((b) => ({
     account_id: accountId,
     batch_uid: b.uid,
@@ -65,12 +87,12 @@ export async function syncSnapshotToDatabase(
     declared_rejected_transactions: b.declaredRejectedTransactions,
     rejected_rows_count: b.rejectedRowsCount,
     succeeded_rows_count: b.succeededRowsCount ?? 0,
-    total_amount_minor: b.totalAmount != null ? BigInt(Math.round(b.totalAmount * 100)) : null,
-    rejected_amount_minor: b.rejectedAmount != null ? BigInt(Math.round(b.rejectedAmount * 100)) : null,
-    succeeded_amount_minor: b.succeededAmount != null ? BigInt(Math.round(b.succeededAmount * 100)) : null,
+    total_amount_minor: b.totalAmount != null ? BigInt(Math.round(b.totalAmount * 100)).toString() : null,
+    rejected_amount_minor: b.rejectedAmount != null ? BigInt(Math.round(b.rejectedAmount * 100)).toString() : null,
+    succeeded_amount_minor: b.succeededAmount != null ? BigInt(Math.round(b.succeededAmount * 100)).toString() : null,
     itemized_succeeded_amount_minor:
       b.itemizedSucceededAmount != null
-        ? BigInt(Math.round(b.itemizedSucceededAmount * 100))
+        ? BigInt(Math.round(b.itemizedSucceededAmount * 100)).toString()
         : null,
     status: b.status,
     pending_reason: b.pendingReason,
@@ -81,12 +103,25 @@ export async function syncSnapshotToDatabase(
 
   for (let i = 0; i < batchInserts.length; i += CHUNK_SIZE) {
     const chunk = batchInserts.slice(i, i + CHUNK_SIZE);
-    await supabase
+    const { error: batchErr } = await supabase
       .from("recon_bg_batches")
       .upsert(chunk, { onConflict: "account_id,batch_uid" });
+    if (batchErr) {
+      console.error("Error upserting recon_bg_batches:", batchErr);
+      throw batchErr;
+    }
   }
 
-  // 3. Sync Yappy Batches & Lines
+  // 3. Sync Yappy Batches (soft-delete obsolete snapshot rows first)
+  const { error: deactYBatchErr } = await supabase
+    .from("recon_bg_yappy_batches")
+    .update({ is_active: false })
+    .eq("account_id", accountId);
+  if (deactYBatchErr) {
+    console.error("Error deactivating stale recon_bg_yappy_batches:", deactYBatchErr);
+    throw deactYBatchErr;
+  }
+
   const yappyBatchInserts = snapshot.yappyBatches.map((yb) => ({
     account_id: accountId,
     batch_uid: yb.uid,
@@ -94,9 +129,9 @@ export async function syncSnapshotToDatabase(
     transaction_date: yb.transactionDate,
     declared_count: yb.declaredCount,
     report_count: yb.reportCount,
-    credit_amount_minor: BigInt(Math.round(yb.creditAmount * 100)),
-    report_amount_minor: yb.reportAmount != null ? BigInt(Math.round(yb.reportAmount * 100)) : null,
-    fee_amount_minor: yb.feeAmount != null ? BigInt(Math.round(yb.feeAmount * 100)) : null,
+    credit_amount_minor: BigInt(Math.round(yb.creditAmount * 100)).toString(),
+    report_amount_minor: yb.reportAmount != null ? BigInt(Math.round(yb.reportAmount * 100)).toString() : null,
+    fee_amount_minor: yb.feeAmount != null ? BigInt(Math.round(yb.feeAmount * 100)).toString() : null,
     fee_rate: yb.feeRate,
     status: yb.status,
     pending_reason: yb.pendingReason,
@@ -106,12 +141,25 @@ export async function syncSnapshotToDatabase(
 
   for (let i = 0; i < yappyBatchInserts.length; i += CHUNK_SIZE) {
     const chunk = yappyBatchInserts.slice(i, i + CHUNK_SIZE);
-    await supabase
+    const { error: yBatchErr } = await supabase
       .from("recon_bg_yappy_batches")
       .upsert(chunk, { onConflict: "account_id,batch_uid" });
+    if (yBatchErr) {
+      console.error("Error upserting recon_bg_yappy_batches:", yBatchErr);
+      throw yBatchErr;
+    }
   }
 
-  // 4. Sync Yappy Lines
+  // 4. Sync Yappy Lines (soft-delete obsolete snapshot rows first so deleted files / shifted UIDs never leave duplicates)
+  const { error: deactYLinesErr } = await supabase
+    .from("recon_bg_yappy_lines")
+    .update({ is_active: false })
+    .eq("account_id", accountId);
+  if (deactYLinesErr) {
+    console.error("Error deactivating stale recon_bg_yappy_lines:", deactYLinesErr);
+    throw deactYLinesErr;
+  }
+
   const yappyLineInserts = snapshot.yappyPayments.map((yp) => ({
     account_id: accountId,
     line_uid: yp.uid,
@@ -121,7 +169,7 @@ export async function syncSnapshotToDatabase(
     client_name: yp.clientName,
     phone_number: yp.phoneNumber,
     comment: yp.comment,
-    amount_minor: yp.amountMinor,
+    amount_minor: yp.amountMinor.toString(),
     bank_status: yp.bankStatus,
     status: yp.status,
     settlement_batch_uid: yp.batchUid,
@@ -152,7 +200,7 @@ export async function syncSnapshotToDatabase(
     missing_item: pt.missingItem,
     details: pt.details,
     affects_uid: pt.affectsUid,
-    amount_minor: pt.amount != null ? BigInt(Math.round(pt.amount * 100)) : null,
+    amount_minor: pt.amount != null ? BigInt(Math.round(pt.amount * 100)).toString() : null,
     is_resolved: false,
   }));
 
@@ -216,7 +264,7 @@ export async function syncSnapshotToDatabase(
       code: mapChannelToCode(inc.channel),
       description: inc.description,
       debit_minor: 0,
-      credit_minor: inc.amountMinor,
+      credit_minor: inc.amountMinor.toString(),
       balance_minor: null,
       currency: "USD",
       payer_name_raw: inc.counterpart || inc.payerName || null,
@@ -246,7 +294,7 @@ export async function syncSnapshotToDatabase(
     code: "DEPOSITO_YAPPY",
     description: `DEPOSITO YAPPY (${yb.declaredCount ?? yb.reportCount ?? 0} transacciones)`,
     debit_minor: 0,
-    credit_minor: BigInt(Math.round(yb.creditAmount * 100)),
+    credit_minor: BigInt(Math.round(yb.creditAmount * 100)).toString(),
     balance_minor: null,
     currency: "USD",
     payer_name_raw: "YAPPY",
@@ -298,7 +346,7 @@ export async function syncSnapshotToDatabase(
         code: "COBRO_ACH",
         description: desc,
         debit_minor: 0,
-        credit_minor: amountMinor,
+        credit_minor: amountMinor.toString(),
         balance_minor: null,
         currency: "USD",
         payer_name_raw: "BANCO GENERAL - LOTE ACH",

@@ -3,7 +3,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { describe, expect, it } from "vitest";
 
-import { recomputeBgAccount } from "@/lib/recon/bg/recompute";
+import { recomputeBgAccount } from "@/supabase/functions/bg-recon/recompute.ts";
 
 const URL = process.env.LILA_TEST_SUPABASE_URL || "http://127.0.0.1:54321";
 const KEY =

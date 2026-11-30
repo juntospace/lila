@@ -2,12 +2,12 @@ import fs from "fs";
 import path from "path";
 import { describe, expect, it } from "vitest";
 
-import { detectAndParseBgFile } from "@/lib/recon/bg/parsers/sniffer";
-import { reconcileBancoGeneral } from "@/lib/recon/bg/reconcile";
+import { detectAndParseBgFile } from "@/supabase/functions/bg-recon/parsers/sniffer.ts";
+import { reconcileBancoGeneral } from "@/supabase/functions/bg-recon/reconcile.ts";
 import type {
   BgParsedAchDetail,
   BgParsedStatement,
-} from "@/lib/recon/bg/types";
+} from "@/supabase/functions/bg-recon/types.ts";
 
 const dir = "/home/carluis/.gemini/antigravity/brain/aa36e7cd-c2b0-4ee8-9908-2b2b41f7c7a0/scratch/cg_files";
 

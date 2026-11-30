@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   recomputeAccount,
   subtractWorkingDays,
-} from "@/lib/recon/bac/recompute";
+} from "@/supabase/functions/bac-recon/recompute.ts";
 
 describe("subtractWorkingDays", () => {
   it("subtracts 1 day across normal weekdays", () => {
@@ -248,5 +248,90 @@ describe("recomputeAccount Active Sliding Window", () => {
     expect(prQueries[0].filters.or).toBe(
       "posted_at.gte.2026-10-10,state.in.(pending,pending_pair)",
     );
+  });
+
+  it("does not prematurely confirm maxAccountDate PRs after midnight when latest statement still reports saldo_diferido > 0", async () => {
+    const rpcCalls: { fn: string; params: Record<string, unknown> }[] = [];
+    const pastDate = "2026-11-26";
+
+    const mockClient = {
+      rpc: vi.fn(async (fn: string, params: Record<string, unknown>) => {
+        rpcCalls.push({ fn, params });
+        return { data: 0, error: null };
+      }),
+      from: vi.fn((table: string) => {
+        const filterState: Record<string, unknown> = {};
+        const chain: Record<string, unknown> = {
+          select: vi.fn((_cols: string, opts?: { head?: boolean; count?: string }) => {
+            if (opts?.head && opts?.count === "exact") filterState.headCount = true;
+            return chain;
+          }),
+          eq: vi.fn((col: string, val: unknown) => {
+            filterState[col] = val;
+            return chain;
+          }),
+          gte: vi.fn(() => chain),
+          lt: vi.fn(() => chain),
+          or: vi.fn(() => chain),
+          order: vi.fn((col: string) => {
+            filterState.orderBy = col;
+            return chain;
+          }),
+          limit: vi.fn(() => chain),
+          range: vi.fn(() => {
+            if (table === "recon_transactions" && filterState.code === "PR") {
+              return Promise.resolve({
+                data: [
+                  {
+                    id: "pr-6483792-1",
+                    posted_at: pastDate,
+                    rail_native_ref: "6483792",
+                    credit_minor: 5000,
+                    description: "Tef DCD de Juan Perez",
+                    state: "pending",
+                  },
+                ],
+                error: null,
+              });
+            }
+            return Promise.resolve({ data: [], error: null });
+          }),
+          maybeSingle: vi.fn(async () => {
+            if (table === "recon_transactions") {
+              return { data: { posted_at: pastDate }, error: null };
+            }
+            if (table === "recon_uploads") {
+              return {
+                data: {
+                  statement_downloaded_at: `${pastDate}T20:00:00-05:00`,
+                  saldo_diferido_minor: 9400, // Still $94.00 deferred on 26/11
+                  date_range_end: pastDate,
+                },
+                error: null,
+              };
+            }
+            return { data: null, error: null };
+          }),
+          then: (resolve: (arg: unknown) => void) => {
+            if (filterState.headCount) return resolve({ count: 0, error: null });
+            return resolve({ data: [], error: null });
+          },
+        };
+        return chain;
+      }),
+    };
+
+    const stats = await recomputeAccount(
+      mockClient as unknown as SupabaseClient,
+      accountId,
+      null,
+    );
+
+    expect(stats.prsPending).toBe(1);
+    expect(stats.prsConfirmed).toBe(0);
+    const confirmRpc = rpcCalls.find(
+      (c) => c.fn === "recon_bulk_update_states" && c.params.p_state === "confirmed",
+    );
+    expect(confirmRpc).toBeUndefined();
   });
 });

@@ -1,25 +1,21 @@
 import * as fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import * as XLSX from 'xlsx';
-import { isSameDayBatchCompensated } from '@/lib/recon/bac/recompute';
-import { parseBACSheet } from '@/lib/recon/bac';
+import { isSameDayBatchCompensated } from '@/supabase/functions/bac-recon/recompute.ts';
+import { parseBACSheet } from '@/supabase/functions/bac-recon/parser.ts';
 
 describe('isSameDayBatchCompensated', () => {
   it('returns true when saldo_diferido_minor == 0 regardless of time of day (Darwins / Operations rule)', () => {
-    // 09:57:29 Panama time (morning reconciliation)
     const morningPanama = '2026-04-22T09:57:29-05:00';
     expect(isSameDayBatchCompensated(morningPanama, 0n)).toBe(true);
     expect(isSameDayBatchCompensated(morningPanama, '0')).toBe(true);
 
-    // 10:59:00 Panama time
     const midMorningPanama = '2026-04-22T10:59:00-05:00';
     expect(isSameDayBatchCompensated(midMorningPanama, 0n)).toBe(true);
 
-    // 14:15:00 Panama time
     const earlyAfternoon = '2026-04-22T14:15:00-05:00';
     expect(isSameDayBatchCompensated(earlyAfternoon, 0n)).toBe(true);
 
-    // Even if statementDownloadedAt is not present, saldo_diferido == 0 proves bank settled all items
     expect(isSameDayBatchCompensated(null, 0n)).toBe(true);
   });
 
@@ -42,6 +38,28 @@ describe('isSameDayBatchCompensated', () => {
     expect(isSameDayBatchCompensated(afternoonPanama, undefined)).toBe(true);
   });
 
+  it('returns saldoDiferidoMinor = null when preamble lacks Retenidos y diferidos so 14:30 fallback works', () => {
+    const matrix = [
+      ['Producto', '100412600 USD'],
+      ['Nombre', 'JUNTO SOLUCIONES, S.A.'],
+      ['Fecha', '26/11/2026 10:15:00'],
+      ['Saldo Inicial', '100.00'],
+      ['Saldo Final', '150.00'],
+      ['Fecha', 'Referencia', 'Código', 'Descripción', 'Débitos', 'Créditos', 'Balance'],
+      ['26/11/2026', '6483792', 'PR', 'Tef DCD de Juan Perez', '', '50.00', '150.00'],
+    ];
+    const parsed = parseBACSheet(matrix);
+    expect(parsed.header.saldoDiferidoMinor).toBeNull();
+    // Morning download without explicit saldo_diferido MUST remain uncompensated
+    expect(
+      isSameDayBatchCompensated(
+        parsed.header.statementDownloadedAt,
+        parsed.header.saldoDiferidoMinor,
+        parsed.header.dateRangeEnd,
+      ),
+    ).toBe(false);
+  });
+
   it('correctly parses the real 16-Oct statement and marks same-day compensated', () => {
     if (!fs.existsSync('/tmp/16oct.xls')) return;
     const bytes = fs.readFileSync('/tmp/16oct.xls');
@@ -57,7 +75,6 @@ describe('isSameDayBatchCompensated', () => {
     expect(parsed.header.statementDownloadedAt).toBe('2026-10-16T21:38:39.000Z');
     expect(parsed.integrity.ok).toBe(true);
 
-    // Must qualify as same-day compensated!
     expect(
       isSameDayBatchCompensated(
         parsed.header.statementDownloadedAt,
@@ -66,4 +83,3 @@ describe('isSameDayBatchCompensated', () => {
     ).toBe(true);
   });
 });
-

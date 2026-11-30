@@ -8,7 +8,7 @@ import {
   type BgParsedAchDetail,
   type BgParsedStatement,
   type BgParsedYappyReport,
-} from "@/lib/recon/bg";
+} from "@/supabase/functions/bg-recon/exports.ts";
 
 export interface LoadedBgSamples {
   statements: BgParsedStatement[];

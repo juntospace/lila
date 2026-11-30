@@ -14,13 +14,12 @@ import {
   getLoanBalanceByBase,
   LOAN_COLS,
   type PeriodPreset,
-  SEG_COLORS,
 } from "@/lib/portfolio/board-compute";
 
 import { PortfolioWarningsBanner } from "../warnings-banner";
 import { Cohorts, type CohortRow } from "./components/Cohorts";
 import { Collections } from "./components/Collections";
-import { Controls } from "./components/Controls";
+import { BOARD_SEG_COLORS, Controls } from "./components/Controls";
 import { Delinquency } from "./components/Delinquency";
 import { Distribution, type DistributionRow } from "./components/Distribution";
 import { KpiRow } from "./components/KpiRow";
@@ -29,9 +28,13 @@ import { Migration } from "./components/Migration";
 
 interface BoardViewProps {
   data: BoardDataset;
+  entityLabel?: string;
 }
 
-export function BoardReportView({ data: D }: BoardViewProps) {
+export function BoardReportView({
+  data: D,
+  entityLabel = "Junto",
+}: BoardViewProps) {
   // Global filter state
   const [selectedSegs, setSelectedSegs] = useState<Set<string>>(
     () => new Set(D.segments),
@@ -218,7 +221,7 @@ export function BoardReportView({ data: D }: BoardViewProps) {
 
       rows.push({
         name: segName,
-        color: SEG_COLORS[si],
+        color: BOARD_SEG_COLORS[si] ?? "#A855F7",
         buckets: per,
         totalBal: sBal,
         totalCount: sCount,
@@ -245,7 +248,7 @@ export function BoardReportView({ data: D }: BoardViewProps) {
 
     rows.push({
       name: "Total",
-      color: "#1E1622",
+      color: "#E2C6F5",
       isTotal: true,
       buckets: perTotal,
       totalBal: tBal,
@@ -341,8 +344,8 @@ export function BoardReportView({ data: D }: BoardViewProps) {
   }, [D.handover, visibleOpenLoans, getLoanBal]);
 
   return (
-    <div className="space-y-6 pb-16">
-      {/* Data Quality Warnings Banner (Fase 4.3) */}
+    <div className="space-y-6 pb-10">
+      {/* Data Quality Warnings Banner */}
       {D.warnings && D.warnings.length > 0 && (
         <PortfolioWarningsBanner warnings={D.warnings} />
       )}
@@ -360,6 +363,7 @@ export function BoardReportView({ data: D }: BoardViewProps) {
         rangeEnd={rangeEnd}
         onChangeRangeStart={setRangeStart}
         onChangeRangeEnd={setRangeEnd}
+        granNote={granNote}
         filterTg={filterTg}
         onChangeTg={setFilterTg}
         filterTc={filterTc}
@@ -375,6 +379,7 @@ export function BoardReportView({ data: D }: BoardViewProps) {
         asof={D.asof}
         policyVersion={D.policyVersion}
         baseSaldo={baseSaldo}
+        period={period}
         totalBal={kpis.totalBal}
         totalCount={kpis.totalCount}
         cer30Pct={kpis.cer30Pct}
@@ -388,6 +393,7 @@ export function BoardReportView({ data: D }: BoardViewProps) {
       {/* SECTION 02: DISTRIBUCIÓN DE LA MORA POR SEGMENTO */}
       <Distribution
         data={D}
+        baseSaldo={baseSaldo}
         rows={distributionData.rows}
         prov={distributionData.prov}
         totalBal={distributionData.totalBal}
@@ -419,6 +425,45 @@ export function BoardReportView({ data: D }: BoardViewProps) {
         getLoanRow={getLoanRow}
         onTriggerModal={triggerModal}
       />
+
+      {/* Methodology Footer matching reference v6 */}
+      <footer className="mt-8 space-y-1.5 border-t border-[var(--b-line)] pt-5 text-[11px] leading-relaxed text-[var(--b-muted2)]">
+        <div className="mb-2.5 flex flex-wrap items-center gap-2">
+          <span className="inline-block rounded-full border border-[#E8A849]/35 bg-[#231A0E] px-2.5 py-[2px] text-[10px] font-semibold tracking-wider text-[#F5D6A3] uppercase">
+            {D.policyVersion ? `Política ${D.policyVersion}` : "LILA"} ·{" "}
+            {entityLabel}
+          </span>
+          <span className="text-[10.5px] text-[var(--b-muted2)]">
+            Corte al {D.asof}
+          </span>
+        </div>
+        <p>
+          <strong className="text-[var(--b-muted)]">Base del saldo:</strong>{" "}
+          «Saldo total» = capital + interés + mora + cargos · «Capital» = Total
+          Principal Balance (exposición) · «Capital + int.» = capital + interés
+          pendiente. El selector superior recalcula todas las cifras en $ sin
+          alterar el conteo de préstamos.
+        </p>
+        <p>
+          CeR = Cartera en Riesgo (saldo con atraso &gt; umbral, sobre la base
+          de saldo elegida). Universo: préstamos con estado activo en LoanDisk.
+        </p>
+        <p>
+          Segmentos: Adelantos (producto) · Personal con/sin Garantía según el
+          campo «Préstamo Garantizado». Corte de gestión (cosechas y recaudado):
+          junio 2025.
+        </p>
+        <p>
+          “Programado” es aproximado: Total Due repartido en cuotas iguales
+          desde el desembolso; no refleja reprogramaciones ni rollovers.
+          Recaudación incluye únicamente pagos reales (ACH, Cheque, Yappy,
+          Depósito en Efectivo, Débito Planilla); traspasos a provisión se miden
+          por separado y los movimientos administrativos se excluyen.
+        </p>
+        <div className="pt-2 font-board text-[11px] font-semibold tracking-[0.12em] text-[var(--b-lila-text)] uppercase">
+          LILA · Reporte de Junta
+        </div>
+      </footer>
 
       {/* DRILLDOWN MODAL */}
       <LoanModal

@@ -5,9 +5,11 @@ import {
   classifyBACRow,
   computeFileSha256,
   computeRowHash,
+  computeRowHashesWithOccurrence,
   extractPRPayerName,
+  normalizeHashDescription,
   normalizeName,
-} from "@/lib/recon/bac/classify";
+} from "@/supabase/functions/bac-recon/classify.ts";
 
 describe("classifyBACRow", () => {
   it("PR rows are pending with confirmable_after = posted_at + 24h", () => {
@@ -60,8 +62,8 @@ describe("classifyBACRow", () => {
   });
 });
 
-describe("computeRowHash", () => {
-  it("is deterministic and field-sensitive", () => {
+describe("computeRowHash & computeRowHashesWithOccurrence", () => {
+  it("is deterministic, field-sensitive, and occurrence-sensitive", async () => {
     const base = {
       accountId: "acc-1",
       postedAt: "2026-04-05",
@@ -70,17 +72,20 @@ describe("computeRowHash", () => {
       description: "Tef DCD de Jorge",
       debitMinor: 0n,
       creditMinor: 5050n,
-      balanceMinor: 105050n,
+      occurrenceIndex: 1,
     };
-    const h1 = computeRowHash(base);
-    const h2 = computeRowHash(base);
+    const h1 = await computeRowHash(base);
+    const h2 = await computeRowHash(base);
     expect(h1).toBe(h2);
 
-    const different = computeRowHash({ ...base, creditMinor: 5051n });
-    expect(different).not.toBe(h1);
+    const differentAmount = await computeRowHash({ ...base, creditMinor: 5051n });
+    expect(differentAmount).not.toBe(h1);
+
+    const secondOccurrence = await computeRowHash({ ...base, occurrenceIndex: 2 });
+    expect(secondOccurrence).not.toBe(h1);
   });
 
-  it("differs by accountId so two accounts can't collide on identical rows", () => {
+  it("differs by accountId so two accounts can't collide on identical rows", async () => {
     const base = {
       accountId: "acc-1",
       postedAt: "2026-04-05",
@@ -89,15 +94,77 @@ describe("computeRowHash", () => {
       description: "ACH CRE Maria",
       debitMinor: 0n,
       creditMinor: 20000n,
-      balanceMinor: 20000n,
     };
-    expect(computeRowHash(base)).not.toBe(computeRowHash({ ...base, accountId: "acc-2" }));
+    expect(await computeRowHash(base)).not.toBe(
+      await computeRowHash({ ...base, accountId: "acc-2" }),
+    );
+  });
+
+  it("normalizes whitespace in description so spurious spacing does not duplicate", async () => {
+    expect(normalizeHashDescription("  Tef   DCD  de   Jorge  ")).toBe("Tef DCD de Jorge");
+    const h1 = await computeRowHash({
+      accountId: "acc-1",
+      postedAt: "2026-11-24",
+      reference: "6480983",
+      code: "PR",
+      description: "Tef DCD de Jorge Miguel Diaz P",
+      debitMinor: 0n,
+      creditMinor: 1n,
+    });
+    const h2 = await computeRowHash({
+      accountId: "acc-1",
+      postedAt: "2026-11-24",
+      reference: " 6480983 ",
+      code: "pr",
+      description: "  Tef  DCD de  Jorge Miguel Diaz P  ",
+      debitMinor: 0n,
+      creditMinor: 1n,
+    });
+    expect(h1).toBe(h2);
+  });
+
+  it("deduplicates overlapping reordered intraday statements regardless of balanceMinor while preserving legitimate repeated rows", async () => {
+    const accountId = "acc-bac-100412600";
+    // Morning export (24 Nov): includes two legitimate $0.01 rows for Jorge Miguel Diaz P
+    const file1Rows = [
+      { postedAt: "2026-11-24", reference: "6480983", code: "PR", description: "Tef DCD de Tomas Emilio De Sed", debitMinor: 0n, creditMinor: 1n },
+      { postedAt: "2026-11-24", reference: "6480983", code: "PR", description: "Tef DCD de Jorge Miguel Diaz P", debitMinor: 0n, creditMinor: 1n },
+      { postedAt: "2026-11-24", reference: "6480983", code: "PR", description: "Tef DCD de Jorge Miguel Diaz P", debitMinor: 0n, creditMinor: 1n },
+      { postedAt: "2026-11-24", reference: "6480499", code: "PR", description: "Tef DCD de Karen Estefanie Alt", debitMinor: 0n, creditMinor: 1500n },
+    ];
+
+    // Overlapping export (24-25 Nov): rows reordered + new rows interleaved (which shifts balanceMinor in real BAC files)
+    const file2Rows = [
+      { postedAt: "2026-11-24", reference: "6480499", code: "PR", description: "Tef DCD de Karen Estefanie Alt", debitMinor: 0n, creditMinor: 1500n },
+      { postedAt: "2026-11-24", reference: "6480983", code: "PR", description: "Tef DCD de Jorge Miguel Diaz P", debitMinor: 0n, creditMinor: 1n },
+      { postedAt: "2026-11-24", reference: "6480184", code: "PR", description: "Tef DCD de Karen Estefanie Alt", debitMinor: 0n, creditMinor: 2500n }, // NEW
+      { postedAt: "2026-11-24", reference: "6480983", code: "PR", description: "Tef DCD de Tomas Emilio De Sed", debitMinor: 0n, creditMinor: 1n },
+      { postedAt: "2026-11-24", reference: "6480983", code: "PR", description: "Tef DCD de Jorge Miguel Diaz P", debitMinor: 0n, creditMinor: 1n },
+      { postedAt: "2026-11-25", reference: "6481100", code: "PR", description: "Tef DCD de New Payer", debitMinor: 0n, creditMinor: 500n }, // NEW
+    ];
+
+    const hashes1 = await computeRowHashesWithOccurrence(accountId, file1Rows);
+    const hashes2 = await computeRowHashesWithOccurrence(accountId, file2Rows);
+
+    // Within file 1, the two identical Jorge rows MUST have distinct hashes (occ #1 and #2)
+    expect(new Set(hashes1).size).toBe(4);
+    expect(hashes1[1]).not.toBe(hashes1[2]);
+
+    // Every hash from file 1 must appear in file 2 (zero false new rows)
+    const set1 = new Set(hashes1);
+    const set2 = new Set(hashes2);
+    for (const h of set1) {
+      expect(set2.has(h)).toBe(true);
+    }
+    // Exactly 2 genuinely new rows in file 2
+    const netNew = hashes2.filter((h) => !set1.has(h));
+    expect(netNew).toHaveLength(2);
   });
 });
 
 describe("computeFileSha256", () => {
-  it("matches the well-known SHA256 of an empty buffer", () => {
-    expect(computeFileSha256(new Uint8Array())).toBe(
+  it("matches the well-known SHA256 of an empty buffer", async () => {
+    expect(await computeFileSha256(new Uint8Array())).toBe(
       "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     );
   });

@@ -14,8 +14,8 @@ import {
   type BgStatementRow,
   type BgAchDetailRow,
   type BgYappyReportRow,
-} from "@/lib/recon/bg";
-import { syncSnapshotToDatabase } from "@/lib/recon/bg/snapshot-sync";
+} from "@/supabase/functions/bg-recon/exports.ts";
+import { syncSnapshotToDatabase } from "@/supabase/functions/bg-recon/snapshot-sync.ts";
 
 function generateSyntheticBgMonth(monthIdx: number): {
   statements: BgParsedStatement[];
@@ -236,6 +236,12 @@ describe("Banco General CCBG v2 · Scalability & Volume Benchmark (Phase B)", ()
             return Promise.resolve({ error: null });
           }),
           delete: vi.fn().mockReturnValue({
+            eq: vi.fn(() => {
+              postgrestRoundtrips++;
+              return Promise.resolve({ error: null });
+            }),
+          }),
+          update: vi.fn().mockReturnValue({
             eq: vi.fn(() => {
               postgrestRoundtrips++;
               return Promise.resolve({ error: null });

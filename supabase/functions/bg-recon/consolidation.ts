@@ -107,10 +107,80 @@ export function consolidateStatements(
       }
 
       if (!isPrefix) {
-        quarantinedDays.add(day);
+        // Fallback: check balance-independent multiset inclusion (occurrence index)
+        // so intraday row reorderings / balance shifts do not falsely quarantine the day.
+        type RowLike = {
+          code: string;
+          description: string;
+          debitMinor: bigint | null;
+          creditMinor: bigint | null;
+          ref1: string;
+          ref2: string;
+        };
+        const buildOccurrenceMap = <T extends RowLike>(rows: T[]): Map<string, T> => {
+          const counts = new Map<string, number>();
+          const map = new Map<string, T>();
+          for (const r of rows) {
+            const base = [
+              (r.description || "").trim().replace(/\s+/g, " ").toUpperCase(),
+              (r.debitMinor ?? 0n).toString(),
+              (r.creditMinor ?? 0n).toString(),
+            ].join("\x1F");
+            const occ = (counts.get(base) ?? 0) + 1;
+            counts.set(base, occ);
+            map.set(`${base}\x1F${occ}`, r);
+          }
+          return map;
+        };
+
+        const existingRowsMap = buildOccurrenceMap(existing.rows);
+        const newRowsWithDate = dayRows.map((r) => ({ ...r, date: r.postedDate }));
+        const newRowsMap = buildOccurrenceMap(newRowsWithDate);
+
+        const shorterMap = isNewShorterOrEqual ? newRowsMap : existingRowsMap;
+        const longerMap = isNewShorterOrEqual ? existingRowsMap : newRowsMap;
+
+        let isMultisetSubset = true;
+        for (const k of shorterMap.keys()) {
+          if (!longerMap.has(k)) {
+            isMultisetSubset = false;
+            break;
+          }
+        }
+
+        if (!isMultisetSubset) {
+          quarantinedDays.add(day);
+          alerts.push(
+            `[SNAPSHOT CONFLICT] ${day}: ${st.filename} does not match ${existing.sources.join(", ")} — day is quarantined`,
+          );
+          continue;
+        }
+
+        // Preserve enrichments (ref1, ref2, code) by occurrence key instead of row position.
+        if (signature.length > existing.signature.length) {
+          for (const [k, targetRow] of newRowsMap.entries()) {
+            const oldRow = existingRowsMap.get(k);
+            if (!oldRow) continue;
+            if (!targetRow.ref1 && oldRow.ref1) targetRow.ref1 = oldRow.ref1;
+            if (!targetRow.ref2 && oldRow.ref2) targetRow.ref2 = oldRow.ref2;
+            if (!targetRow.code && oldRow.code) targetRow.code = oldRow.code;
+          }
+          existing.rows = newRowsWithDate;
+          existing.signature = signature;
+        } else {
+          for (const [k, targetRow] of existingRowsMap.entries()) {
+            const incomingRow = newRowsMap.get(k);
+            if (!incomingRow) continue;
+            if (!targetRow.ref1 && incomingRow.ref1) targetRow.ref1 = incomingRow.ref1;
+            if (!targetRow.ref2 && incomingRow.ref2) targetRow.ref2 = incomingRow.ref2;
+            if (!targetRow.code && incomingRow.code) targetRow.code = incomingRow.code;
+          }
+        }
+
         alerts.push(
-          `[SNAPSHOT CONFLICT] ${day}: ${st.filename} does not match ${existing.sources.join(", ")} — day is quarantined`,
+          `[REORDERED SNAPSHOT] ${day}: ${st.filename} matched ${existing.sources.join(", ")} by multiset (intraday reorder/balance shift absorbed)`,
         );
+        existing.sources.push(st.filename);
         continue;
       }
 

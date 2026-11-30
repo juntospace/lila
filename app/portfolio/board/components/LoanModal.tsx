@@ -1,9 +1,11 @@
 "use client";
 
-import React from "react";
-import { Download, X } from "lucide-react";
+import React, { useEffect, useId, useRef } from "react";
+import { Download } from "lucide-react";
 
 import type { PortfolioBucket } from "@/lib/portfolio/types";
+
+import { bucketTextColor } from "./Distribution";
 
 interface LoanModalProps {
   open: boolean;
@@ -26,9 +28,13 @@ const RIGHT_ALIGN_COLS = new Set([
   "Total",
   "Cuotas",
   "Monto programado",
+  "Programado",
+  "Cobrado",
+  "% Logro",
 ]);
 
 const INT_COLS = new Set(["DPD", "Cuotas"]);
+const DATE_COLS = new Set(["Liberado"]);
 
 export function LoanModal({
   open,
@@ -41,7 +47,60 @@ export function LoanModal({
   bucketColors,
   onClose,
 }: LoanModalProps) {
-  if (!open) return null;
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+
+  // Sync controlled `open` prop with native top-layer <dialog>.showModal()
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+
+    if (open && !dialog.open) {
+      dialog.showModal();
+    } else if (!open && dialog.open) {
+      dialog.close();
+    }
+  }, [open]);
+
+  // Progressive fallback for light-dismiss when browser lacks <dialog closedby="any">
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (
+      typeof HTMLDialogElement !== "undefined" &&
+      "closedBy" in HTMLDialogElement.prototype
+    ) {
+      return;
+    }
+
+    const isOutside = (e: PointerEvent) => {
+      const r = dialog.getBoundingClientRect();
+      return (
+        e.clientX < r.left ||
+        e.clientX > r.right ||
+        e.clientY < r.top ||
+        e.clientY > r.bottom
+      );
+    };
+
+    let pressedOutside = false;
+    const handlePointerDown = (e: PointerEvent) => {
+      pressedOutside = isOutside(e);
+    };
+    const handlePointerUp = (e: PointerEvent) => {
+      if (pressedOutside && isOutside(e)) {
+        dialog.close();
+      }
+      pressedOutside = false;
+    };
+
+    dialog.addEventListener("pointerdown", handlePointerDown);
+    dialog.addEventListener("pointerup", handlePointerUp);
+    return () => {
+      dialog.removeEventListener("pointerdown", handlePointerDown);
+      dialog.removeEventListener("pointerup", handlePointerUp);
+    };
+  }, []);
 
   const fmtMoney2 = (x: number) =>
     (x || 0).toLocaleString("en-US", {
@@ -67,94 +126,126 @@ export function LoanModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[85vh] w-full max-w-4xl flex-col rounded-2xl bg-bg-surface shadow-2xl">
-        <div className="flex items-center justify-between border-b border-border-subtle p-5">
-          <div>
-            <h3 className="text-base font-semibold text-fg">{title}</h3>
-            <p className="text-xs text-fg-muted">{subtitle}</p>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={downloadCsv}
-              className="flex items-center gap-1.5 rounded-lg bg-[#620494] px-3 py-1.5 text-xs font-medium text-white transition hover:bg-[#4C0374]"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Descargar CSV (Excel)
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg p-1.5 text-fg-muted hover:bg-bg-raised hover:text-fg"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      className="board-dialog"
+      {...({ closedby: "any" } as Record<string, string>)}
+      onClose={(e) => {
+        e.currentTarget.returnValue = "";
+        onClose();
+      }}
+    >
+      {/* Modal header (.mhd) */}
+      <div className="flex flex-wrap items-center gap-3 border-b border-[#2A223B] px-5 py-4">
+        <div className="min-w-0">
+          <h1
+            id={titleId}
+            className="font-board text-[15.5px] font-semibold text-[#F4EFFA]"
+          >
+            {title}
+          </h1>
+          <p className="mt-0.5 text-[11.5px] text-[#B5ACC5]">{subtitle}</p>
         </div>
 
-        <div className="overflow-auto p-5">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr className="sticky top-0 border-b border-border-subtle bg-bg-surface text-[10px] uppercase tracking-wider text-fg-subtle">
-                {cols.map((col, idx) => (
-                  <th
-                    key={idx}
-                    className={`py-2 px-3 ${
-                      RIGHT_ALIGN_COLS.has(col) ? "text-right" : ""
-                    }`}
-                  >
-                    {col}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border-subtle">
-              {rows.map((r, rIdx) => (
-                <tr key={rIdx} className="hover:bg-bg-raised/50">
-                  {r.map((val, cIdx) => {
-                    const colName = cols[cIdx];
-                    const isNum = typeof val === "number";
-                    let text = String(val ?? "");
-                    if (isNum) {
-                      text = INT_COLS.has(colName)
-                        ? String(Math.round(val))
-                        : fmtMoney2(val);
-                    }
-                    if (colName === "Tramo") {
-                      const bIdx = buckets.indexOf(
-                        String(val) as PortfolioBucket,
-                      );
-                      const bg = bIdx >= 0 ? bucketColors[bIdx] : "#620494";
-                      return (
-                        <td key={cIdx} className="py-2 px-3">
-                          <span
-                            style={{ backgroundColor: bg }}
-                            className="inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold text-white"
-                          >
-                            {text}
-                          </span>
-                        </td>
-                      );
-                    }
+        <div className="ml-auto flex items-center gap-2">
+          <button
+            type="button"
+            onClick={downloadCsv}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#620494] bg-[#620494] px-3 py-1.5 text-[11.5px] font-semibold text-white transition hover:border-[#7A14B2] hover:bg-[#7A14B2]"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            Descargar CSV (Excel)
+          </button>
+          <form method="dialog">
+            <button
+              type="submit"
+              autoFocus
+              className="cursor-pointer rounded-lg border border-[#342A4A] bg-[#1B1728] px-3 py-1.5 text-[11.5px] font-semibold text-[#F4EFFA] transition hover:border-[#4C3D6B] hover:bg-[#241E35]"
+            >
+              Cerrar
+            </button>
+          </form>
+        </div>
+      </div>
+
+      {/* Scrollable table body (.mbody) */}
+      <div className="overflow-auto px-5 pt-1.5 pb-5">
+        <table className="w-full border-collapse text-left text-[12px] [font-variant-numeric:tabular-nums]">
+          <thead>
+            <tr className="text-[10px] font-bold tracking-[0.04em] text-[#8F85A3] uppercase">
+              {cols.map((col, idx) => (
+                <th
+                  key={idx}
+                  className={`sticky top-0 border-b border-[#2A223B] bg-[#13111C] px-2.5 py-2.5 ${
+                    RIGHT_ALIGN_COLS.has(col) || idx === cols.length - 1
+                      ? "text-right"
+                      : ""
+                  }`}
+                >
+                  {col}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#201930]">
+            {rows.map((r, rIdx) => (
+              <tr
+                key={rIdx}
+                className="transition-colors hover:bg-[#1B1728]/70"
+              >
+                {r.map((val, cIdx) => {
+                  const colName = cols[cIdx];
+                  const isLast = cIdx === r.length - 1;
+                  const isNum = typeof val === "number";
+                  let text = String(val ?? "");
+                  if (isNum) {
+                    text = INT_COLS.has(colName)
+                      ? Math.round(val).toLocaleString("en-US")
+                      : fmtMoney2(val);
+                  }
+                  if (colName === "Tramo") {
+                    const bIdx = buckets.indexOf(
+                      String(val) as PortfolioBucket,
+                    );
+                    const bg = bIdx >= 0 ? bucketColors[bIdx] : "#620494";
+                    const fg = bIdx >= 0 ? bucketTextColor(bIdx) : "#FFFFFF";
                     return (
                       <td
                         key={cIdx}
-                        className={`py-2 px-3 font-mono ${
-                          RIGHT_ALIGN_COLS.has(colName) ? "text-right" : ""
+                        className={`px-2.5 py-2 align-middle ${
+                          isLast ? "text-right" : ""
                         }`}
                       >
-                        {text}
+                        <span
+                          style={{ backgroundColor: bg, color: fg }}
+                          className="inline-block rounded-full px-2.5 py-[3px] text-[10px] font-semibold whitespace-nowrap"
+                        >
+                          {text}
+                        </span>
                       </td>
                     );
-                  })}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                  }
+                  return (
+                    <td
+                      key={cIdx}
+                      className={`px-2.5 py-2 align-middle text-[#F4EFFA] ${
+                        RIGHT_ALIGN_COLS.has(colName) || isNum
+                          ? "text-right whitespace-nowrap"
+                          : DATE_COLS.has(colName)
+                            ? "whitespace-nowrap text-[#B5ACC5]"
+                            : ""
+                      }`}
+                    >
+                      {text}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
-    </div>
+    </dialog>
   );
 }
-

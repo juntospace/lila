@@ -8,7 +8,7 @@ import {
   type BgParsedStatement,
   type BgParsedAchDetail,
   type BgParsedYappyReport,
-} from "@/lib/recon/bg";
+} from "@/supabase/functions/bg-recon/exports.ts";
 
 const SAMPLES_DIR = "/home/carluis/Downloads/conciliacion-crediclaro-bg_v2.0/samples";
 

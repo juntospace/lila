@@ -5,18 +5,20 @@
 // Idempotency model:
 //   - File-level: (account_id, file_sha256) UNIQUE on recon_uploads. Re-
 //     uploading the same bytes returns fileWasDuplicate=true without writing.
-//   - Row-level: (account_id, row_hash) UNIQUE on recon_transactions. Re-
-//     ingesting overlapping rows is silently absorbed; the operator diff
-//     surfaces how much was new vs duplicate.
+//   - Row-level: (account_id, row_hash) UNIQUE on recon_transactions, where
+//     row_hash uses a balance-independent occurrence index (1, 2, 3...) per
+//     group of logically identical rows in the file. Re-ingesting overlapping
+//     or reordered intraday statements collapses cleanly even when running
+//     balanceMinor shifts.
 //   - Link-level: recon_links has pr_txn_id as PRIMARY KEY and da_txn_id as
 //     UNIQUE, so first-DA-wins-per-PR is enforced by the database.
 
-import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 import {
   classifyBACRow,
   computeFileSha256,
-  computeRowHash,
+  computeRowHashesWithOccurrence,
 } from "./classify.ts";
 import type { BACParseResult } from "./parser.ts";
 import { recomputeAccount } from "./recompute.ts";
@@ -76,6 +78,12 @@ export async function ingestBACFile(args: IngestArgs): Promise<IngestResult> {
   const fileSha256 = await computeFileSha256(fileBytes);
   const { header, rows, integrity } = parseResult;
 
+  if (!integrity.ok && header.saldoFinalMinor !== 0n) {
+    warnings.push(
+      `Balance tie-out mismatch: expected final ${(Number(integrity.expectedFinalMinor) / 100).toFixed(2)} vs header ${(Number(integrity.actualFinalMinor) / 100).toFixed(2)} (diff ${(Number(integrity.diffMinor) / 100).toFixed(2)}).`,
+    );
+  }
+
   // ----- recon_uploads (file-level dedup) ----------------------------------
   const uploadInsert = {
     account_id: accountId,
@@ -90,7 +98,8 @@ export async function ingestBACFile(args: IngestArgs): Promise<IngestResult> {
     saldo_inicial_minor: header.saldoInicialMinor.toString(),
     saldo_final_minor: header.saldoFinalMinor.toString(),
     saldo_disponible_minor: header.saldoDisponibleMinor.toString(),
-    saldo_diferido_minor: header.saldoDiferidoMinor.toString(),
+    saldo_diferido_minor:
+      header.saldoDiferidoMinor !== null ? header.saldoDiferidoMinor.toString() : null,
     integrity_ok: integrity.ok,
     rows_total: rows.length,
     status: "parsed",
@@ -163,39 +172,28 @@ export async function ingestBACFile(args: IngestArgs): Promise<IngestResult> {
   );
 
   // ----- recon_transactions (row-level dedup, classification) --------------
-  const txnsToInsert: ReconTxnInsert[] = await Promise.all(
-    rows.map(async (r) => {
-      const classification = classifyBACRow(r);
-      const rowHash = await computeRowHash({
-        accountId,
-        postedAt: r.postedAt,
-        reference: r.reference,
-        code: r.code,
-        description: r.description,
-        debitMinor: r.debitMinor,
-        creditMinor: r.creditMinor,
-        balanceMinor: r.balanceMinor,
-      });
-      return {
-        upload_id: uploadId,
-        account_id: accountId,
-        posted_at: r.postedAt,
-        rail_native_ref: r.reference,
-        code: r.code,
-        description: r.description,
-        debit_minor: r.debitMinor.toString(),
-        credit_minor: r.creditMinor.toString(),
-        balance_minor: r.balanceMinor.toString(),
-        currency: header.currency,
-        return_code: r.returnCode ?? null,
-        payer_name_raw: r.payerNameRaw ?? null,
-        kind: classification.kind,
-        state: classification.state,
-        confirmable_after: classification.confirmableAfter,
-        row_hash: rowHash,
-      };
-    })
-  );
+  const rowHashes = await computeRowHashesWithOccurrence(accountId, rows);
+  const txnsToInsert: ReconTxnInsert[] = rows.map((r, idx) => {
+    const classification = classifyBACRow(r);
+    return {
+      upload_id: uploadId,
+      account_id: accountId,
+      posted_at: r.postedAt,
+      rail_native_ref: r.reference,
+      code: r.code,
+      description: r.description,
+      debit_minor: r.debitMinor.toString(),
+      credit_minor: r.creditMinor.toString(),
+      balance_minor: r.balanceMinor.toString(),
+      currency: header.currency,
+      return_code: r.returnCode ?? null,
+      payer_name_raw: r.payerNameRaw ?? null,
+      kind: classification.kind,
+      state: classification.state,
+      confirmable_after: classification.confirmableAfter,
+      row_hash: rowHashes[idx],
+    };
+  });
 
   // Insert in chunks of 500 — keeps any single PostgREST request under
   // the body-size limit, and we don't rely on the .select() response to

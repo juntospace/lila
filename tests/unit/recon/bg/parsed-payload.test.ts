@@ -6,8 +6,8 @@ import {
   type BgDetectedFileResult,
   type BgParsedAchDetail,
   type BgParsedStatement,
-} from "@/lib/recon/bg";
-import { recomputeBgAccount } from "@/lib/recon/bg/recompute";
+} from "@/supabase/functions/bg-recon/exports.ts";
+import { recomputeBgAccount } from "@/supabase/functions/bg-recon/recompute.ts";
 
 describe("BgParsedFile Serialization & Parity", () => {
   it("serializes and deserializes BgParsedStatement preserving BigInt and Date", () => {
@@ -174,6 +174,7 @@ describe("recomputeBgAccount with cached parsed_payload (0 storage downloads)", 
         // Purge or sync table calls
         return {
           delete: vi.fn().mockReturnThis(),
+          update: vi.fn(() => ({ eq: vi.fn().mockResolvedValue({ error: null }) })),
           eq: vi.fn().mockResolvedValue({ error: null }),
           upsert: vi.fn().mockResolvedValue({ error: null }),
           insert: vi.fn().mockResolvedValue({ error: null }),

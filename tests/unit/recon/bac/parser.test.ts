@@ -5,7 +5,7 @@ import {
   parseDvtoDescription,
   parseMinor,
   parseSpanishDate,
-} from '@/lib/recon/bac/parser';
+} from '@/supabase/functions/bac-recon/parser.ts';
 import { minimalBACSheet } from './fixtures/minimal-statement';
 
 describe('parseMinor', () => {

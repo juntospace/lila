@@ -7,7 +7,7 @@ import {
   type DARowForBatch,
   type LinkOptions,
   type PRRowForBatch,
-} from "@/lib/recon/bac/batches";
+} from "@/supabase/functions/bac-recon/batches.ts";
 
 // =============================================================
 // Test helpers

@@ -34,7 +34,9 @@ export default {
       const result = await recomputeBgAccount(adminSupabase, accountId);
 
       return new Response(
-        JSON.stringify({ status: "ok", ...result }),
+        JSON.stringify(result, (_key, value) =>
+          typeof value === "bigint" ? value.toString() : value
+        ),
         { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } },
       );
     } catch (err: any) {

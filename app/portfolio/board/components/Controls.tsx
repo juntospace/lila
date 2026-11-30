@@ -8,8 +8,16 @@ import {
   type BaseSaldo,
   fbtnLabel,
   type PeriodPreset,
-  SEG_COLORS,
 } from "@/lib/portfolio/board-compute";
+
+/** High-contrast dark-surface segment swatches faithful to Junto's reference hues */
+export const BOARD_SEG_COLORS = ["#A855F7", "#6C5CE7", "#FF9A52"];
+
+const SEG_SHORT: Record<string, string> = {
+  Adelantos: "Adelantos",
+  "Personal con Garantía": "P. con Garantía",
+  "Personal sin Garantía": "P. sin Garantía",
+};
 
 interface ControlsProps {
   data: BoardDataset;
@@ -23,6 +31,7 @@ interface ControlsProps {
   rangeEnd: string;
   onChangeRangeStart: (v: string) => void;
   onChangeRangeEnd: (v: string) => void;
+  granNote?: string;
   filterTg: Set<string>;
   onChangeTg: (next: Set<string>) => void;
   filterTc: Set<string>;
@@ -55,10 +64,17 @@ function FilterDropdown({
         setOpen(false);
       }
     }
+    function handleEsc(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpen(false);
+    }
     if (open) {
       document.addEventListener("mousedown", handleOutside);
+      document.addEventListener("keydown", handleEsc);
     }
-    return () => document.removeEventListener("mousedown", handleOutside);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleEsc);
+    };
   }, [open]);
 
   const allChecked = selected.size >= options.length;
@@ -66,7 +82,6 @@ function FilterDropdown({
 
   const toggleAll = () => {
     if (allChecked) {
-      // Keep at least the first option checked
       onChange(new Set(options.length > 0 ? [options[0]] : []));
     } else {
       onChange(new Set(options));
@@ -76,7 +91,6 @@ function FilterDropdown({
   const toggleOption = (val: string) => {
     const next = new Set(selected);
     if (next.has(val)) {
-      // At least 1 option must remain checked (Fase 3.2)
       if (next.size > 1) {
         next.delete(val);
         onChange(next);
@@ -91,45 +105,57 @@ function FilterDropdown({
     <div ref={ref} className="relative">
       <button
         type="button"
+        aria-expanded={open}
+        aria-haspopup="listbox"
         onClick={() => setOpen((o) => !o)}
-        className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
+        className={`inline-flex items-center gap-1.5 rounded-[9px] border px-2.5 py-[5px] text-[11.5px] font-medium whitespace-nowrap transition ${
           !allChecked
-            ? "border-[#620494] bg-[#F1E6F8]/60 font-semibold text-[#4C0374]"
-            : "border-border-subtle bg-bg-surface text-fg hover:bg-bg-raised"
+            ? "border-[#B77CE6]/60 bg-[#620494]/25 text-[#F4EFFA] shadow-[0_2px_10px_-4px_rgba(168,85,247,0.45)]"
+            : "border-[var(--b-line)] bg-[var(--b-surface-raised)] text-[var(--b-ink)] hover:border-[#43355E]"
         }`}
       >
-        <span className="text-[10px] uppercase tracking-wider text-fg-subtle">
-          {label}:
-        </span>
-        <span className="max-w-[120px] truncate font-medium">{btnText}</span>
-        <ChevronDown className="h-3 w-3 text-fg-subtle" />
+        <span className="text-[var(--b-muted)]">{label}:</span>
+        <strong className="max-w-[130px] truncate font-bold text-[#D9B8F0]">
+          {btnText}
+        </strong>
+        <ChevronDown
+          className={`h-3 w-3 text-[var(--b-muted2)] transition-transform ${
+            open ? "rotate-180" : ""
+          }`}
+          aria-hidden="true"
+        />
       </button>
 
       {open && (
-        <div className="absolute left-0 z-30 mt-1.5 w-56 rounded-xl border border-border-subtle bg-bg-surface p-2 shadow-lg">
-          <label className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs font-semibold text-fg hover:bg-bg-raised">
-            <input
-              type="checkbox"
-              checked={allChecked}
-              onChange={toggleAll}
-              className="rounded border-border-subtle accent-[#620494]"
-            />
-            <span>Todas</span>
-          </label>
-          <div className="my-1 border-t border-border-subtle" />
-          <div className="max-h-52 overflow-y-auto space-y-0.5">
+        <div className="absolute left-0 z-40 mt-1.5 min-w-[210px] rounded-[12px] border border-[#352A4B] bg-[#161322] p-2.5 shadow-[0_18px_44px_-10px_rgba(0,0,0,0.7)]">
+          <div className="mb-1.5 flex items-center justify-between border-b border-[var(--b-line-subtle)] pb-1.5">
+            <label className="board-checkbox-label flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-[#D9B8F0] hover:bg-[#620494]/20">
+              <input
+                type="checkbox"
+                checked={allChecked}
+                onChange={toggleAll}
+                className="board-checkbox h-3.5 w-3.5 rounded"
+              />
+              <span>Todas</span>
+            </label>
+            <span className="text-[10px] text-[var(--b-muted2)]">
+              {selected.size}/{options.length}
+            </span>
+          </div>
+
+          <div className="max-h-56 space-y-0.5 overflow-y-auto">
             {options.map((opt) => {
               const isChecked = selected.has(opt);
               return (
                 <label
                   key={opt}
-                  className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs text-fg hover:bg-bg-raised"
+                  className="board-checkbox-label flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1.5 text-[12px] text-[var(--b-ink)] transition hover:bg-[#620494]/20"
                 >
                   <input
                     type="checkbox"
                     checked={isChecked}
                     onChange={() => toggleOption(opt)}
-                    className="rounded border-border-subtle accent-[#620494]"
+                    className="board-checkbox h-3.5 w-3.5 rounded"
                   />
                   <span className="truncate">{opt}</span>
                 </label>
@@ -154,6 +180,7 @@ export function Controls({
   rangeEnd,
   onChangeRangeStart,
   onChangeRangeEnd,
+  granNote,
   filterTg,
   onChangeTg,
   filterTc,
@@ -164,20 +191,22 @@ export function Controls({
   onChangeMr,
 }: ControlsProps) {
   return (
-    <div className="sticky top-0 z-20 rounded-xl border border-border-subtle bg-bg-surface/95 p-4 shadow-sm backdrop-blur-md space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="sticky top-0 z-30 rounded-[14px] border border-[var(--b-line)] bg-[#13111C]/92 px-4 py-3 shadow-[var(--b-shadow)] backdrop-blur-md">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5">
         {/* Segment Chips */}
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
+          <span className="text-[10px] font-bold tracking-[0.1em] text-[var(--b-muted2)] uppercase">
             Segmento
           </span>
           <div className="flex flex-wrap gap-1.5">
             {D.segments.map((seg, idx) => {
               const active = selectedSegs.has(seg);
+              const swatch = BOARD_SEG_COLORS[idx] ?? "#A855F7";
               return (
                 <button
                   key={seg}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => {
                     const next = new Set(selectedSegs);
                     if (active && next.size > 1) {
@@ -187,17 +216,18 @@ export function Controls({
                     }
                     onChangeSegs(next);
                   }}
-                  className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-all ${
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-[5px] text-[11.5px] font-medium whitespace-nowrap transition ${
                     active
-                      ? "bg-[#620494] text-white shadow-xs"
-                      : "border border-border-subtle bg-bg-surface text-fg-muted hover:border-border-strong"
+                      ? "border-[#B06CE3]/55 bg-[#620494]/25 text-[#F4EFFA] opacity-100 shadow-[0_2px_10px_-4px_rgba(168,85,247,0.5)]"
+                      : "border-[var(--b-line)] bg-[var(--b-surface-inset)] text-[var(--b-muted)] opacity-55 hover:opacity-85"
                   }`}
                 >
                   <span
-                    className="h-2 w-2 rounded-full"
-                    style={{ backgroundColor: SEG_COLORS[idx] }}
+                    className="h-[9px] w-[9px] shrink-0 rounded-[3px]"
+                    style={{ backgroundColor: swatch }}
+                    aria-hidden="true"
                   />
-                  {seg}
+                  {SEG_SHORT[seg] ?? seg}
                 </button>
               );
             })}
@@ -206,79 +236,104 @@ export function Controls({
 
         {/* Base del Saldo Switcher */}
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
+          <span className="text-[10px] font-bold tracking-[0.1em] text-[var(--b-muted2)] uppercase">
             Base del saldo
           </span>
-          <div className="flex rounded-lg border border-border-subtle bg-bg-raised p-0.5 text-xs">
+          <div className="inline-flex gap-0.5 rounded-[9px] border border-[var(--b-line)] bg-[var(--b-surface-inset)] p-[3px]">
             {(
               [
                 { id: "total", label: "Saldo total" },
                 { id: "capital", label: "Capital" },
                 { id: "capital_int", label: "Capital + int." },
               ] as const
-            ).map((b) => (
-              <button
-                key={b.id}
-                type="button"
-                onClick={() => onChangeBaseSaldo(b.id)}
-                className={`rounded-md px-2.5 py-1 font-medium transition-all ${
-                  baseSaldo === b.id
-                    ? "bg-[#620494] text-white shadow-xs font-semibold"
-                    : "text-fg-muted hover:text-fg"
-                }`}
-              >
-                {b.label}
-              </button>
-            ))}
+            ).map((b) => {
+              const active = baseSaldo === b.id;
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onChangeBaseSaldo(b.id)}
+                  className={`rounded-[6px] px-2.5 py-[5px] text-[11.5px] whitespace-nowrap transition ${
+                    active
+                      ? "bg-[#620494] font-semibold text-white shadow-xs"
+                      : "font-medium text-[var(--b-muted)] hover:text-[var(--b-ink)]"
+                  }`}
+                >
+                  {b.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 
         {/* Period Switcher */}
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold uppercase tracking-wider text-fg-subtle">
+          <span className="text-[10px] font-bold tracking-[0.1em] text-[var(--b-muted2)] uppercase">
             Periodo
           </span>
-          <div className="flex rounded-lg border border-border-subtle bg-bg-raised p-0.5 text-xs">
-            {(["todo", "anio", "mes", "semana", "rango"] as const).map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => onChangePeriod(p)}
-                className={`rounded-md px-2.5 py-1 font-medium capitalize transition-all ${
-                  period === p
-                    ? "bg-bg-surface text-fg shadow-xs"
-                    : "text-fg-muted hover:text-fg"
-                }`}
-              >
-                {p === "anio" ? "Año" : p}
-              </button>
-            ))}
+          <div className="inline-flex gap-0.5 rounded-[9px] border border-[var(--b-line)] bg-[var(--b-surface-inset)] p-[3px]">
+            {(
+              [
+                { id: "todo", label: "Todo" },
+                { id: "anio", label: "Año" },
+                { id: "mes", label: "Mes" },
+                { id: "semana", label: "Semana" },
+                { id: "rango", label: "Rango" },
+              ] as const
+            ).map((p) => {
+              const active = period === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => onChangePeriod(p.id)}
+                  className={`rounded-[6px] px-2.5 py-[5px] text-[11.5px] whitespace-nowrap transition ${
+                    active
+                      ? "bg-[#620494] font-semibold text-white shadow-xs"
+                      : "font-medium text-[var(--b-muted)] hover:text-[var(--b-ink)]"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            })}
           </div>
 
           {period === "rango" && (
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
               <input
                 type="date"
+                aria-label="Fecha inicial"
                 value={rangeStart}
                 onChange={(e) => onChangeRangeStart(e.target.value)}
-                className="rounded border border-border-subtle bg-bg-surface px-2 py-1 text-fg"
+                className="rounded-lg border border-[var(--b-line)] bg-[var(--b-surface-inset)] px-2 py-1 text-[var(--b-ink)] [color-scheme:dark] focus:border-[#B06CE3] focus:outline-none"
               />
-              <span>a</span>
+              <span className="text-[10px] font-bold tracking-[0.1em] text-[var(--b-muted2)] uppercase">
+                a
+              </span>
               <input
                 type="date"
+                aria-label="Fecha final"
                 value={rangeEnd}
                 onChange={(e) => onChangeRangeEnd(e.target.value)}
-                className="rounded border border-border-subtle bg-bg-surface px-2 py-1 text-fg"
+                className="rounded-lg border border-[var(--b-line)] bg-[var(--b-surface-inset)] px-2 py-1 text-[var(--b-ink)] [color-scheme:dark] focus:border-[#B06CE3] focus:outline-none"
               />
+              {granNote && (
+                <span className="text-[10.5px] text-[var(--b-muted2)]">
+                  {granNote}
+                </span>
+              )}
             </div>
           )}
         </div>
       </div>
 
-      {/* Dimension Filters Row: Garantía / Cartera / Gestor / Motor (Fase 3.2) */}
-      <div className="flex flex-wrap items-center gap-2 border-t border-border-subtle pt-2.5">
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-fg-subtle mr-1">
-          Filtros:
+      {/* Dimension Filters Row */}
+      <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-[var(--b-line-subtle)] pt-2.5">
+        <span className="mr-0.5 text-[10px] font-bold tracking-[0.1em] text-[var(--b-muted2)] uppercase">
+          Filtros
         </span>
         <FilterDropdown
           label="Garantía"
@@ -308,4 +363,3 @@ export function Controls({
     </div>
   );
 }
-

@@ -126,6 +126,7 @@ export interface BgParsedYappyReport {
   filename: string;
   collectionPoint: string | null; // "@financieracrediclaro"
   downloadedAt: Date | null;
+  uploadedAt?: Date | null;
   rows: BgYappyReportRow[];
   errors: string[];
 }

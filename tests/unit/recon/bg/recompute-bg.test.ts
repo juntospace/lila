@@ -3,7 +3,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { describe, expect, it, vi } from "vitest";
 
-import { recomputeBgAccount } from "@/lib/recon/bg/recompute";
+import { recomputeBgAccount } from "@/supabase/functions/bg-recon/recompute.ts";
 import { loadBgSamples } from "./fixtures/load-samples";
 
 describe("recomputeBgAccount", () => {
@@ -164,9 +164,9 @@ describe("recomputeBgAccount", () => {
           upsert: vi.fn().mockResolvedValue({ error: null }),
           insert: vi.fn().mockResolvedValue({ error: null }),
           select: vi.fn().mockReturnThis(),
-          eq: vi.fn().mockReturnThis(),
+          eq: vi.fn().mockResolvedValue({ error: null }),
           in: vi.fn().mockResolvedValue({ error: null }),
-          update: vi.fn().mockReturnThis(),
+          update: vi.fn(() => ({ eq: vi.fn().mockResolvedValue({ error: null }) })),
         };
       }),
     };

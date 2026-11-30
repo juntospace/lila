@@ -648,20 +648,48 @@ export function reconcileBancoGeneral(
     }
   }
 
+  const yappyBankStatusRank = (bankStatus: string): number => {
+    const norm = bankStatus
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .trim()
+      .toLowerCase();
+    if (norm === "procesado") return 3;
+    if (norm.startsWith("en trans")) return 2;
+    return 1;
+  };
+
   const yappyTxsMap: Map<string, BgYappyTransaction> = new Map();
   const sortedReports = [...yappyReports].sort((a, b) => {
-    const timeA = a.downloadedAt ? a.downloadedAt.getTime() : 0;
-    const timeB = b.downloadedAt ? b.downloadedAt.getTime() : 0;
+    const timeA = a.downloadedAt?.getTime() ?? a.uploadedAt?.getTime() ?? 0;
+    const timeB = b.downloadedAt?.getTime() ?? b.uploadedAt?.getTime() ?? 0;
     if (timeA !== timeB) return timeA - timeB;
     return a.filename.localeCompare(b.filename);
   });
 
   for (const rep of sortedReports) {
     for (const row of rep.rows) {
-      const key = row.reference || `${row.date}#${row.time}#${row.amount.toFixed(2)}#${row.clientName}`;
+      const normRef = (row.reference || "").trim().toUpperCase();
+      const normClient = (row.clientName || "").trim().replace(/\s+/g, " ").toUpperCase();
+      const key =
+        normRef ||
+        `${row.date}#${row.time}#${row.amount.toFixed(2)}#${normClient}`;
+
+      const incomingRank = yappyBankStatusRank(row.bankStatus);
+      const existing = yappyTxsMap.get(key);
+      if (existing) {
+        const existingRank = yappyBankStatusRank(existing.bankStatus);
+        // Never downgrade a confirmed ("Procesado") transaction back to
+        // "En tránsito" when an older/narrower date-range report is merged.
+        if (incomingRank < existingRank) {
+          continue;
+        }
+      }
+
       yappyTxsMap.set(key, {
         ...row,
-        uid: `yp#${row.date}#${row.reference || key}`,
+        reference: normRef || row.reference,
+        uid: `yp#${row.date}#${normRef || key}`,
         batchUid: null,
         status: "pending",
         settlementDate: null,

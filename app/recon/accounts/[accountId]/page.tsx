@@ -370,14 +370,25 @@ export default async function AccountDetailPage({
   const candidateDAsByPrId = new Map<string, CandidateDARow[]>();
   const pendingPrs = credits.filter((r) => r.code === "PR" && r.state === "pending");
   if (pendingPrs.length > 0) {
-    const { data: unpairedDArows } = await supabase
-      .from("recon_transactions")
-      .select("id, posted_at, debit_minor, return_code, payer_name_raw, description")
-      .eq("account_id", accountId)
-      .eq("code", "DA")
-      .eq("state", "pending_pair")
-      .order("posted_at", { ascending: true });
-    const unpairedDAs: CandidateDARow[] = (unpairedDArows ?? []).map((d) => ({
+    const unpairedDArows = await fetchAllPages<{
+      id: string;
+      posted_at: string;
+      debit_minor: string | number;
+      return_code: string | null;
+      payer_name_raw: string | null;
+      description: string | null;
+    }>((cursor, pageSize) =>
+      supabase
+        .from("recon_transactions")
+        .select("id, posted_at, debit_minor, return_code, payer_name_raw, description")
+        .eq("account_id", accountId)
+        .eq("code", "DA")
+        .eq("state", "pending_pair")
+        .order("posted_at", { ascending: true })
+        .order("id", { ascending: true })
+        .range(cursor, cursor + pageSize - 1),
+    );
+    const unpairedDAs: CandidateDARow[] = unpairedDArows.map((d) => ({
       id: d.id as string,
       posted_at: d.posted_at as string,
       debit_minor: String(d.debit_minor),
@@ -418,13 +429,23 @@ export default async function AccountDetailPage({
   };
   const prBatchSummary = new Map<string, PrBatchSummary>();
   {
-    const { data: accountPrRows } = await supabase
-      .from("recon_transactions")
-      .select("id, rail_native_ref, state, credit_minor, posted_at")
-      .eq("account_id", accountId)
-      .eq("code", "PR");
+    const accountPrRows = await fetchAllPages<{
+      id: string;
+      rail_native_ref: string | null;
+      state: string;
+      credit_minor: string | number;
+      posted_at: string;
+    }>((cursor, pageSize) =>
+      supabase
+        .from("recon_transactions")
+        .select("id, rail_native_ref, state, credit_minor, posted_at")
+        .eq("account_id", accountId)
+        .eq("code", "PR")
+        .order("id", { ascending: true })
+        .range(cursor, cursor + pageSize - 1),
+    );
     const refByPrId = new Map<string, string | null>();
-    for (const r of accountPrRows ?? []) {
+    for (const r of accountPrRows) {
       const ref = (r.rail_native_ref as string | null) ?? null;
       refByPrId.set(r.id as string, ref);
       if (ref) {
@@ -731,15 +752,25 @@ export default async function AccountDetailPage({
   // Unmatched reversals — DAs that auto-pairing left in 'pending_pair'.
   // We surface them so ops can spot the pattern (truncated names, cents
   // mismatches, etc.) and so manual reconciliation has a starting list.
-  const { data: unmatchedDARows } = await supabase
-    .from("recon_transactions")
-    .select("id, posted_at, debit_minor, description, payer_name_raw, return_code, rail_native_ref")
-    .eq("account_id", accountId)
-    .eq("code", "DA")
-    .eq("state", "pending_pair")
-    .order("posted_at", { ascending: true })
-    .order("id", { ascending: true });
-  const unmatchedDAs = unmatchedDARows ?? [];
+  const unmatchedDAs = await fetchAllPages<{
+    id: string;
+    posted_at: string;
+    debit_minor: string | number;
+    description: string | null;
+    payer_name_raw: string | null;
+    return_code: string | null;
+    rail_native_ref: string | null;
+  }>((cursor, pageSize) =>
+    supabase
+      .from("recon_transactions")
+      .select("id, posted_at, debit_minor, description, payer_name_raw, return_code, rail_native_ref")
+      .eq("account_id", accountId)
+      .eq("code", "DA")
+      .eq("state", "pending_pair")
+      .order("posted_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(cursor, cursor + pageSize - 1),
+  );
   const unmatchedTotal = unmatchedDAs.reduce(
     (sum, d) => sum + BigInt(String(d.debit_minor)),
     0n,

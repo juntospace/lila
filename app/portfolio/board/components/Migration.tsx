@@ -5,6 +5,8 @@ import React from "react";
 import type { BoardDataset } from "@/lib/portfolio/board";
 import { LOAN_COLS } from "@/lib/portfolio/board-compute";
 
+import { SectionHeader } from "./SectionHeader";
+
 interface MigrationProps {
   data: BoardDataset;
   matrix: {
@@ -30,32 +32,32 @@ export function Migration({
   onTriggerModal,
 }: MigrationProps) {
   return (
-    <section className="space-y-3">
-      <div className="flex items-baseline gap-2">
-        <span className="font-mono text-sm font-bold text-fg-subtle">03</span>
-        <h2 className="text-lg font-semibold text-fg">
-          Migración entre tramos
-        </h2>
-      </div>
+    <section className="pt-2">
+      <SectionHeader
+        index="03"
+        title="Migración entre tramos"
+        description="Columnas = tramo al inicio, filas = al final. Verde mejoró, rojo empeoró. Clic en una celda abre la lista."
+      />
 
-      <div className="overflow-x-auto rounded-xl border border-border-subtle bg-bg-surface p-5 shadow-xs">
+      <div className="board-card overflow-x-auto p-5">
         {matrix ? (
           <div>
-            <div className="mb-3 text-xs text-fg-muted">
-              Inicio (columnas): <b className="text-fg">{matrix.dA}</b> → Fin
-              (filas): <b className="text-fg">{matrix.dB}</b> (instantáneas más
-              cercanas al periodo)
+            <div className="mb-3 text-[11.5px] text-[var(--b-muted)]">
+              Inicio: <strong className="text-[var(--b-ink)]">{matrix.dA}</strong>{" "}
+              → Fin: <strong className="text-[var(--b-ink)]">{matrix.dB}</strong>{" "}
+              (instantáneas más cercanas al periodo elegido)
             </div>
-            <table className="w-full border-collapse text-xs">
+
+            <table className="w-full border-separate border-spacing-[3px] text-[11px]">
               <thead>
                 <tr>
-                  <th className="p-2 text-right text-[10px] font-semibold text-fg-subtle">
+                  <th className="p-1 text-right text-[9.5px] font-semibold text-[var(--b-muted)]">
                     fin \ inicio
                   </th>
                   {D.buckets.map((startBucket) => (
                     <th
                       key={startBucket}
-                      className="p-2 text-center text-[10px] font-semibold text-fg-subtle"
+                      className="p-1 text-center text-[9.5px] font-semibold text-[var(--b-muted2)]"
                     >
                       {startBucket}
                     </th>
@@ -65,7 +67,7 @@ export function Migration({
               <tbody>
                 {D.buckets.map((endName, endIdx) => (
                   <tr key={endName}>
-                    <td className="p-2 text-right font-medium text-fg">
+                    <td className="pr-2 text-right text-[10.5px] font-semibold whitespace-nowrap text-[var(--b-muted)]">
                       {endName}
                     </td>
                     {D.buckets.map((startName, startIdx) => {
@@ -75,34 +77,51 @@ export function Migration({
                       const isImproved = endIdx < startIdx;
                       const isWorse = endIdx > startIdx;
 
-                      let bgClass = "bg-bg-surface text-fg-subtle";
+                      let cellClass = "bg-[#181423] text-[#453B5C]";
+                      let directionLabel = "Sin cambio";
                       if (count > 0) {
-                        if (isDiag) bgClass = "bg-bg-raised text-fg font-bold";
-                        else if (isImproved)
-                          bgClass = "bg-emerald-100 text-emerald-800 font-bold";
-                        else if (isWorse)
-                          bgClass = "bg-rose-100 text-rose-800 font-bold";
+                        if (isDiag) {
+                          cellClass =
+                            "bg-[#251E39] text-[#DED5EE] hover:brightness-115";
+                          directionLabel = "Se mantuvo";
+                        } else if (isImproved) {
+                          cellClass =
+                            "bg-[var(--b-good-bg)] text-[var(--b-good-text)] ring-1 ring-inset ring-[#2BD480]/25 hover:brightness-115";
+                          directionLabel = "Mejoró";
+                        } else if (isWorse) {
+                          cellClass =
+                            "bg-[var(--b-bad-bg)] text-[var(--b-bad-text)] ring-1 ring-inset ring-[#E56B6B]/25 hover:brightness-115";
+                          directionLabel = "Empeoró";
+                        }
                       }
 
                       return (
                         <td
                           key={startName}
-                          onClick={() => {
-                            if (count > 0) {
-                              onTriggerModal(
-                                `Migración: ${startName} → ${endName}`,
-                                `${matrix.dA} → ${matrix.dB} · ${count} préstamos`,
-                                LOAN_COLS,
-                                ids.map(getLoanRow),
-                                `migracion_${startName}_a_${endName}`,
-                              );
-                            }
-                          }}
-                          className={`p-2 text-center rounded-sm transition-all ${bgClass} ${
-                            count > 0 ? "cursor-pointer hover:opacity-80" : ""
-                          }`}
+                          className={`rounded-[5px] p-0 text-center font-board font-semibold transition-[filter] ${cellClass}`}
                         >
-                          {count > 0 ? count : "·"}
+                          {count > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onTriggerModal(
+                                  `Migración: ${startName} → ${endName}`,
+                                  `${matrix.dA} → ${matrix.dB} · ${count} préstamos`,
+                                  LOAN_COLS,
+                                  ids.map(getLoanRow),
+                                  `migracion_${startName}_a_${endName}`,
+                                )
+                              }
+                              title={`${startName} → ${endName}: ${count} préstamos (${directionLabel})`}
+                              className="block w-full cursor-pointer rounded-[5px] px-1 py-[7px] focus-visible:outline-2 focus-visible:outline-white"
+                            >
+                              {count}
+                            </button>
+                          ) : (
+                            <span className="block px-1 py-[7px]" aria-hidden="true">
+                              ·
+                            </span>
+                          )}
                         </td>
                       );
                     })}
@@ -112,12 +131,15 @@ export function Migration({
             </table>
           </div>
         ) : (
-          <div className="rounded-lg border border-dashed border-border-strong p-6 text-center text-xs text-fg-muted">
-            Se activa con ≥ 2 días de historial en la base de datos.
+          <div className="rounded-[10px] border border-dashed border-[var(--b-line)] bg-[var(--b-surface-raised)]/60 px-4 py-4 text-center text-[11.5px] text-[var(--b-muted)]">
+            <strong className="text-[var(--b-ink)]">
+              Se activa con ≥ 2 días de historial.
+            </strong>{" "}
+            Carga otro corte diario en la base de datos para visualizar la matriz
+            poblada.
           </div>
         )}
       </div>
     </section>
   );
 }
-

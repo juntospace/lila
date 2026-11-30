@@ -1,87 +1,71 @@
 import React from "react";
 
+import "../board.css";
+
 export function BoardReportSkeleton({
-  entityCode = "crediclaro",
+  entityCode: _entityCode = "crediclaro",
 }: {
   entityCode?: string;
 }) {
+  void _entityCode;
+
   return (
-    <div className="space-y-8 animate-pulse">
-      {/* Header skeleton */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <div className="h-7 w-64 rounded-md bg-bg-raised" />
-            <div className="h-5 w-20 rounded-full bg-[#F1E6F8]/50" />
+    <div className="board-theme mx-auto max-w-[1120px] space-y-6 animate-pulse">
+      {/* Controls filter bar skeleton */}
+      <div className="board-card p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <div className="h-7 w-24 rounded-full bg-[var(--b-surface-raised)]" />
+            <div className="h-7 w-28 rounded-full bg-[var(--b-surface-raised)]" />
+            <div className="h-7 w-28 rounded-full bg-[var(--b-surface-raised)]" />
           </div>
-          <p className="mt-2 text-xs text-fg-muted">
-            Cartera y envejecimiento de préstamos ·{" "}
-            {entityCode === "crediclaro"
-              ? "Crediclaro, S.A."
-              : "Junto Soluciones, S.A."}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="h-8 w-28 rounded-lg bg-bg-raised" />
-          <div className="h-8 w-28 rounded-lg bg-bg-raised" />
+          <div className="h-8 w-56 rounded-lg bg-[var(--b-surface-raised)]" />
         </div>
       </div>
 
-      {/* KPI Cards skeleton */}
+      {/* KPI Cards skeleton (5 columns) */}
       <section className="space-y-3">
-        <div className="flex items-baseline gap-2">
-          <span className="font-mono text-sm font-bold text-fg-subtle">01</span>
-          <div className="h-5 w-40 rounded bg-bg-raised" />
+        <div className="flex items-center gap-2.5">
+          <span className="rounded-full border border-[var(--b-lila-pill-border)] bg-[var(--b-lila-pill-bg)] px-2.5 py-0.5 font-board text-[11px] font-semibold text-[var(--b-lila-text)]">
+            01
+          </span>
+          <div className="h-5 w-44 rounded bg-[var(--b-surface-raised)]" />
         </div>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {[0, 1, 2, 3].map((i) => (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          {[0, 1, 2, 3, 4].map((i) => (
             <div
               key={i}
-              className="relative overflow-hidden rounded-xl border border-border-subtle bg-bg-surface p-5 shadow-xs"
+              className="board-card relative overflow-hidden p-4 pl-5"
             >
-              <div className="h-3 w-24 rounded bg-bg-raised" />
-              <div className="mt-3 h-7 w-32 rounded bg-bg-raised" />
-              <div className="mt-2 h-3 w-28 rounded bg-bg-raised" />
+              <div className="absolute inset-y-0 left-0 w-[3px] bg-[#620494]" />
+              <div className="h-3 w-24 rounded bg-[var(--b-surface-raised)]" />
+              <div className="mt-3 h-7 w-28 rounded bg-[var(--b-surface-raised)]" />
+              <div className="mt-2 h-3 w-32 rounded bg-[var(--b-surface-raised)]" />
             </div>
           ))}
         </div>
       </section>
 
-      {/* Controls filter bar skeleton */}
-      <div className="rounded-xl border border-border-subtle bg-bg-surface p-4 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <div className="h-6 w-20 rounded-full bg-bg-raised" />
-            <div className="h-6 w-24 rounded-full bg-bg-raised" />
-            <div className="h-6 w-24 rounded-full bg-bg-raised" />
-          </div>
-          <div className="h-8 w-48 rounded-lg bg-bg-raised" />
-        </div>
-      </div>
-
-      {/* Main distribution table / chart card skeleton */}
+      {/* Main distribution card skeleton */}
       <section className="space-y-3">
-        <div className="flex items-baseline gap-2">
-          <span className="font-mono text-sm font-bold text-fg-subtle">02</span>
-          <div className="h-5 w-48 rounded bg-bg-raised" />
+        <div className="flex items-center gap-2.5">
+          <span className="rounded-full border border-[var(--b-lila-pill-border)] bg-[var(--b-lila-pill-bg)] px-2.5 py-0.5 font-board text-[11px] font-semibold text-[var(--b-lila-text)]">
+            02
+          </span>
+          <div className="h-5 w-56 rounded bg-[var(--b-surface-raised)]" />
         </div>
-        <div className="h-72 rounded-xl border border-border-subtle bg-bg-surface p-6 shadow-xs flex flex-col justify-between">
+        <div className="board-card flex h-64 flex-col justify-between p-5">
           <div className="space-y-3">
-            <div className="h-4 w-1/3 rounded bg-bg-raised" />
-            <div className="h-4 w-1/2 rounded bg-bg-raised" />
+            <div className="h-7 w-full rounded bg-[var(--b-surface-raised)]" />
+            <div className="h-7 w-full rounded bg-[var(--b-surface-raised)]" />
+            <div className="h-7 w-full rounded bg-[var(--b-surface-raised)]" />
           </div>
-          <div className="grid grid-cols-7 gap-2">
-            {[...Array(7)].map((_, i) => (
-              <div
-                key={i}
-                className="rounded bg-bg-raised"
-                style={{ height: `${40 + (i % 3) * 30}px` }}
-              />
-            ))}
+          <div className="flex gap-8 border-t border-[var(--b-line)] pt-4">
+            <div className="h-10 w-36 rounded bg-[var(--b-surface-raised)]" />
+            <div className="h-10 w-36 rounded bg-[var(--b-surface-raised)]" />
           </div>
         </div>
       </section>
     </div>
   );
 }
-

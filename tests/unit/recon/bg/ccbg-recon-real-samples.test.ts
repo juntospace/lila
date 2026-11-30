@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   reconcileBancoGeneral,
   toCanonicalJsonContract,
-} from "@/lib/recon/bg";
+} from "@/supabase/functions/bg-recon/exports.ts";
 
 import { loadBgSamples } from "./fixtures/load-samples";
 

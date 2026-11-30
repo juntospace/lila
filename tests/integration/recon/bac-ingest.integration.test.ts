@@ -17,7 +17,8 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { ingestBACFile, parseBACSheet, type BACParseResult } from "@/lib/recon/bac";
+import { ingestBACFile } from "@/supabase/functions/bac-recon/ingest.ts";
+import { parseBACSheet, type BACParseResult } from "@/supabase/functions/bac-recon/parser.ts";
 
 const URL = process.env.LILA_TEST_SUPABASE_URL;
 const KEY = process.env.LILA_TEST_SUPABASE_SERVICE_KEY;

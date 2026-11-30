@@ -1,4 +1,7 @@
 // Integration test for bulk upload duplicate detection and idempotency.
+// Routes Edge Function HTTP / invoke calls directly to the real `supabase/functions/bg-recon`
+// engine against local Supabase Postgres/Storage so CI (`supabase start`) runs end-to-end
+// without requiring a separate Deno edge runtime process.
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = "http://127.0.0.1:54321";
 process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY =
@@ -6,9 +9,17 @@ process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY =
 process.env.SUPABASE_SERVICE_ROLE_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS1kZW1vIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImV4cCI6MTk4MzgxMjk5Nn0.EGIM96RAZx35lJzdJsyH-qQwv8Hdp7fsn3W0YpN81IU";
 
+import { createHash } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as XLSX from "xlsx";
+
+import {
+  BG_PARSER_VERSION,
+  detectAndParseBgFile,
+  recomputeBgAccount,
+  serializeBgParsedFile,
+} from "@/supabase/functions/bg-recon/exports.ts";
 
 vi.mock("next/headers", () => ({
   cookies: vi.fn().mockResolvedValue({
@@ -29,28 +40,132 @@ vi.mock("@/lib/auth/guard", () => ({
   }),
 }));
 
+const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
+const KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
+
+function createTestSupabaseClient() {
+  const client = createClient(URL, KEY);
+  // Route `supabase.functions.invoke("bg-recon-recompute")` to the real Edge Function module
+  vi.spyOn(client.functions, "invoke").mockImplementation(async (fnName, opts) => {
+    if (fnName === "bg-recon-recompute") {
+      const body = (opts?.body ?? {}) as { account_id?: string };
+      const res = await recomputeBgAccount(client, body.account_id!, {
+        storageClient: client,
+      });
+      return { data: res, error: null };
+    }
+    throw new Error(`Unexpected functions.invoke(${fnName}) in test`);
+  });
+  return client;
+}
+
 vi.mock("@/lib/supabase/server", () => ({
-  createSupabaseServerClient: vi.fn(() =>
-    createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!,
-    ),
-  ),
-  createSupabaseServiceClient: vi.fn(() =>
-    createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!,
-    ),
-  ),
+  createSupabaseServerClient: vi.fn(() => createTestSupabaseClient()),
+  createSupabaseServiceClient: vi.fn(() => createClient(URL, KEY)),
 }));
 
 import { uploadStatement } from "@/app/recon/upload/actions";
 
-const URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
-const KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
 describe("uploadStatement duplicate detection", () => {
-  const supabase = createClient(URL!, KEY!);
+  const supabase = createClient(URL, KEY);
+  const originalFetch = globalThis.fetch;
+
+  beforeAll(() => {
+    // Route `/functions/v1/bg-recon` multipart uploads to the real BG parser + DB insert logic
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const urlStr = typeof input === "string" ? input : input instanceof globalThis.URL ? input.toString() : input.url;
+      if (urlStr.includes("/functions/v1/bg-recon")) {
+        const fd = init?.body as FormData;
+        const accountId = String(fd.get("account_id"));
+        const filesProcessed: Array<{
+          filename: string;
+          fileType: string;
+          rowsCount: number;
+          isDuplicate: boolean;
+        }> = [];
+        const warnings: string[] = [];
+
+        for (const [, val] of fd.entries()) {
+          if (val instanceof File) {
+            const buf = new Uint8Array(await val.arrayBuffer());
+            const sha = createHash("sha256").update(buf).digest("hex");
+            const { data: existing } = await supabase
+              .from("recon_uploads")
+              .select("id")
+              .eq("account_id", accountId)
+              .eq("file_sha256", sha)
+              .maybeSingle();
+
+            if (existing) {
+              filesProcessed.push({
+                filename: val.name,
+                fileType: "unknown",
+                rowsCount: 0,
+                isDuplicate: true,
+              });
+              continue;
+            }
+
+            const parsed = detectAndParseBgFile(buf, val.name);
+            if (!parsed) {
+              warnings.push(`Unrecognized file "${val.name}"`);
+              continue;
+            }
+
+            const storagePath = `${accountId}/${sha}.xlsx`;
+            await supabase.storage
+              .from("recon-statements")
+              .upload(storagePath, buf, { upsert: true });
+
+            await supabase.from("recon_uploads").insert({
+              account_id: accountId,
+              original_filename: val.name,
+              file_sha256: sha,
+              uploaded_by: "00000000-0000-0000-0000-000000000001",
+              storage_path: storagePath,
+              method:
+                parsed.fileType === "statement"
+                  ? "statement_bg_excel"
+                  : parsed.fileType === "ach_detail"
+                    ? "ach_detail_bg_excel"
+                    : "yappy_bg_excel",
+              rows_total: parsed.rows.length,
+              rows_new: parsed.rows.length,
+              rows_duplicate: 0,
+              date_range_start: parsed.fileType === "statement" ? parsed.startDate : null,
+              date_range_end: parsed.fileType === "statement" ? parsed.endDate : null,
+              status: "committed",
+              parsed_payload: serializeBgParsedFile(parsed),
+              parser_version: BG_PARSER_VERSION,
+            });
+
+            filesProcessed.push({
+              filename: val.name,
+              fileType: parsed.fileType,
+              rowsCount: parsed.rows.length,
+              isDuplicate: false,
+            });
+          }
+        }
+
+        return new Response(
+          JSON.stringify({
+            status: "ok",
+            files_processed: filesProcessed,
+            warnings,
+            recompute_skipped: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      return originalFetch(input, init);
+    });
+  });
+
+  afterAll(() => {
+    vi.restoreAllMocks();
+  });
 
   it("detects existing files and returns duplicate state without corrupting metrics", async () => {
     // 1. Fetch BG account

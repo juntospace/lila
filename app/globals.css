@@ -39,6 +39,7 @@
 
   --font-sans: var(--font-inter), system-ui, sans-serif;
   --font-display: var(--font-syne), system-ui, sans-serif;
+  --font-board: var(--font-quicksand), var(--font-inter), system-ui, sans-serif;
 
   --radius-sm: 6px;
   --radius: 10px;

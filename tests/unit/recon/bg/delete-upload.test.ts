@@ -4,13 +4,11 @@ const {
   requireReconWriterMock,
   createSupabaseServerClientMock,
   createSupabaseServiceClientMock,
-  recomputeBgAccountMock,
   revalidatePathMock,
 } = vi.hoisted(() => ({
   requireReconWriterMock: vi.fn(),
   createSupabaseServerClientMock: vi.fn(),
   createSupabaseServiceClientMock: vi.fn(),
-  recomputeBgAccountMock: vi.fn(),
   revalidatePathMock: vi.fn(),
 }));
 
@@ -27,10 +25,6 @@ vi.mock("@/lib/supabase/server", () => ({
   createSupabaseServiceClient: createSupabaseServiceClientMock,
 }));
 
-vi.mock("@/lib/recon/bg/recompute", () => ({
-  recomputeBgAccount: recomputeBgAccountMock,
-}));
-
 import { deleteUpload } from "@/app/recon/upload/actions";
 
 describe("deleteUpload · Banco General", () => {
@@ -39,27 +33,9 @@ describe("deleteUpload · Banco General", () => {
     requireReconWriterMock.mockResolvedValue({ userId: "user-1" });
   });
 
-  it("cleans up recon_links, recon_transactions, and recon_ach_batch_lines before deleting recon_uploads", async () => {
+  function buildMockSupabase(invokeResult: { data: unknown; error: unknown }) {
     const operations: string[] = [];
-    const removeStorageMock = vi.fn().mockResolvedValue({ error: null });
-
-    createSupabaseServiceClientMock.mockReturnValue({
-      storage: {
-        from: vi.fn(() => ({
-          remove: removeStorageMock,
-        })),
-      },
-    });
-
-    const invokeMock = vi.fn().mockResolvedValue({
-      data: null,
-      error: new Error("edge function unavailable"),
-    });
-    recomputeBgAccountMock.mockResolvedValue({
-      status: "ok",
-      uploadsProcessed: 1,
-      snapshot: null,
-    });
+    const invokeMock = vi.fn().mockResolvedValue(invokeResult);
 
     const mockSupabase = {
       functions: {
@@ -155,6 +131,23 @@ describe("deleteUpload · Banco General", () => {
       }),
     };
 
+    return { mockSupabase, operations, invokeMock };
+  }
+
+  it("cleans up related records and triggers bg-recon-recompute Edge Function", async () => {
+    const removeStorageMock = vi.fn().mockResolvedValue({ error: null });
+    createSupabaseServiceClientMock.mockReturnValue({
+      storage: {
+        from: vi.fn(() => ({
+          remove: removeStorageMock,
+        })),
+      },
+    });
+
+    const { mockSupabase, operations, invokeMock } = buildMockSupabase({
+      data: { status: "ok" },
+      error: null,
+    });
     createSupabaseServerClientMock.mockResolvedValue(mockSupabase);
 
     const res = await deleteUpload("upload-yappy-1");
@@ -179,9 +172,28 @@ describe("deleteUpload · Banco General", () => {
     expect(invokeMock).toHaveBeenCalledWith("bg-recon-recompute", {
       body: { account_id: "acct-bg-1" },
     });
-    expect(recomputeBgAccountMock).toHaveBeenCalledTimes(1);
-    expect(recomputeBgAccountMock).toHaveBeenCalledWith(mockSupabase, "acct-bg-1");
     expect(revalidatePathMock).toHaveBeenCalledWith("/recon/upload");
     expect(revalidatePathMock).toHaveBeenCalledWith("/recon/accounts/acct-bg-1");
+  });
+
+  it("surfaces a clear error when bg-recon-recompute Edge Function fails (no local fallback)", async () => {
+    createSupabaseServiceClientMock.mockReturnValue({
+      storage: {
+        from: vi.fn(() => ({
+          remove: vi.fn().mockResolvedValue({ error: null }),
+        })),
+      },
+    });
+
+    const { mockSupabase } = buildMockSupabase({
+      data: null,
+      error: new Error("edge function unavailable"),
+    });
+    createSupabaseServerClientMock.mockResolvedValue(mockSupabase);
+
+    const res = await deleteUpload("upload-yappy-1");
+
+    expect(res.status).toBe("error");
+    expect(res.message).toContain("edge function unavailable");
   });
 });

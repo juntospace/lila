@@ -211,18 +211,21 @@ export default {
         : null;
 
       return new Response(
-        JSON.stringify({
-          status: "ok",
-          user_id: session.userId,
-          account_id: accountId,
-          files_processed: parsedFilesSummary,
-          warnings,
-          recompute: recomputeResult,
-          contract: canonicalContract,
-          controls: recomputeResult.snapshot?.controls ?? null,
-          alerts_count: recomputeResult.snapshot?.alerts.length ?? 0,
-          pending_tasks_count: recomputeResult.snapshot?.pendingTasks.length ?? 0,
-        }),
+        JSON.stringify(
+          {
+            status: "ok",
+            user_id: session.userId,
+            account_id: accountId,
+            files_processed: parsedFilesSummary,
+            warnings,
+            recompute: recomputeResult,
+            contract: canonicalContract,
+            controls: recomputeResult.snapshot?.controls ?? null,
+            alerts_count: recomputeResult.snapshot?.alerts.length ?? 0,
+            pending_tasks_count: recomputeResult.snapshot?.pendingTasks.length ?? 0,
+          },
+          (_key, value) => (typeof value === "bigint" ? value.toString() : value),
+        ),
         {
           status: 200,
           headers: { ...corsHeaders, "Content-Type": "application/json" },

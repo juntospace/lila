@@ -30,7 +30,7 @@ export interface BACHeader {
   saldoInicialMinor: bigint;
   saldoFinalMinor: bigint;
   saldoDisponibleMinor: bigint;
-  saldoDiferidoMinor: bigint;
+  saldoDiferidoMinor: bigint | null;
   statementDownloadedAt: string | null;
   dateRangeStart: string; // ISO YYYY-MM-DD
   dateRangeEnd: string;
@@ -254,7 +254,7 @@ function readPreambleHeader(
   saldoInicialMinor: bigint;
   saldoFinalMinor: bigint;
   saldoDisponibleMinor: bigint;
-  saldoDiferidoMinor: bigint;
+  saldoDiferidoMinor: bigint | null;
   statementDownloadedAt: string | null;
   dateRangeStart: string | null;
   dateRangeEnd: string | null;
@@ -366,7 +366,7 @@ function readPreambleHeader(
     saldoInicialMinor,
     saldoFinalMinor,
     saldoDisponibleMinor: saldoDisponibleFound ? saldoDisponibleMinor : saldoFinalMinor,
-    saldoDiferidoMinor,
+    saldoDiferidoMinor: saldoDiferidoFound ? saldoDiferidoMinor : null,
     statementDownloadedAt,
     dateRangeStart,
     dateRangeEnd,

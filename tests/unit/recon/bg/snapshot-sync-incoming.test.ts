@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   reconcileBancoGeneral,
   syncSnapshotToDatabase,
-} from "@/lib/recon/bg";
+} from "@/supabase/functions/bg-recon/exports.ts";
 
 import { loadBgSamples } from "./fixtures/load-samples";
 
@@ -49,9 +49,9 @@ describe("syncSnapshotToDatabase · BG Incoming synchronization", () => {
           return {
             upsert: vi.fn().mockResolvedValue({ error: null }),
             select: vi.fn().mockReturnThis(),
-            eq: vi.fn().mockReturnThis(),
+            eq: vi.fn().mockResolvedValue({ error: null }),
             in: vi.fn().mockResolvedValue({ error: null }),
-            update: vi.fn().mockReturnThis(),
+            update: vi.fn(() => ({ eq: vi.fn().mockResolvedValue({ error: null }) })),
           };
         }
 
@@ -59,6 +59,7 @@ describe("syncSnapshotToDatabase · BG Incoming synchronization", () => {
           upsert: vi.fn().mockResolvedValue({ error: null }),
           insert: vi.fn().mockResolvedValue({ error: null }),
           delete: vi.fn().mockReturnThis(),
+          update: vi.fn(() => ({ eq: vi.fn().mockResolvedValue({ error: null }) })),
           eq: vi.fn().mockResolvedValue({ error: null }),
         };
       }),
@@ -181,6 +182,7 @@ describe("syncSnapshotToDatabase · BG Incoming synchronization", () => {
           upsert: vi.fn().mockResolvedValue({ error: null }),
           insert: vi.fn().mockResolvedValue({ error: null }),
           delete: vi.fn().mockReturnThis(),
+          update: vi.fn(() => ({ eq: vi.fn().mockResolvedValue({ error: null }) })),
           eq: vi.fn().mockResolvedValue({ error: null }),
         };
       }),

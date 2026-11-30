@@ -1,12 +1,14 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 
 import {
   type CollectSeriesResult,
   EXP_COLS,
   PAY_COLS,
 } from "@/lib/portfolio/board-compute";
+
+import { SectionHeader } from "./SectionHeader";
 
 interface CollectionsProps {
   series: CollectSeriesResult;
@@ -20,43 +22,78 @@ interface CollectionsProps {
   ) => void;
 }
 
+function fmtK(v: number): string {
+  const n = v || 0;
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+  if (n >= 1e3) return Math.round(n / 1e3) + "k";
+  return String(Math.round(n));
+}
+
+function shortLab(l: string): string {
+  const q = /^(\d{4})-Q(\d)$/.exec(l);
+  if (q) return `T${q[2]}/${q[1].slice(2)}`;
+  const m = /^(\d{4})-(\d{2})$/.exec(l);
+  if (m) return `${m[2]}/${m[1].slice(2)}`;
+  const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(l);
+  if (d) return `${d[3]}/${d[2]}`;
+  return l;
+}
+
 export function Collections({
   series,
   granNote,
   onTriggerModal,
 }: CollectionsProps) {
+  const [tip, setTip] = useState<{
+    x: number;
+    y: number;
+    title: string;
+    lines: string[];
+    hint: string;
+  } | null>(null);
+
   const fmtMoney = (x: number) =>
     "$" + Math.round(x || 0).toLocaleString("en-US");
 
-  const { buckets, totalCollected, totalScheduled, totalProvision = 0, efficiencyPct } = series;
+  const {
+    buckets,
+    totalCollected,
+    totalScheduled,
+    totalProvision = 0,
+    efficiencyPct,
+  } = series;
 
-  const effClass =
+  const hasExp = totalScheduled > 0 || buckets.some((b) => b.sched > 0);
+
+  const effTone =
     efficiencyPct === null
-      ? "text-fg-muted bg-bg-raised border-border-subtle"
+      ? { text: "text-[var(--b-muted)]", label: "Sin base" }
       : efficiencyPct >= 85
-        ? "text-emerald-700 bg-emerald-50 border-emerald-200"
+        ? { text: "text-[var(--b-good-text)]", label: "En meta" }
         : efficiencyPct >= 60
-          ? "text-amber-700 bg-amber-50 border-amber-200"
-          : "text-rose-700 bg-rose-50 border-rose-200";
+          ? { text: "text-[var(--b-warn-text)]", label: "Moderada" }
+          : { text: "text-[var(--b-bad-text)]", label: "Bajo meta" };
 
   // SVG dimensions
   const width = 880;
-  const height = 260;
-  const padL = 64;
-  const padR = 24;
-  const padT = 20;
-  const padB = 42;
+  const height = 264;
+  const padL = 56;
+  const padR = 20;
+  const padT = 24;
+  const padB = 48;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
 
   const maxY = Math.max(
     1,
-    ...buckets.map((b) => Math.max(b.total, b.sched)),
+    ...buckets.map((b) => Math.max(b.total, hasExp ? b.sched : 0)),
   );
 
   const n = buckets.length;
   const stepX = n > 0 ? plotW / n : plotW;
-  const barW = Math.min(36, Math.max(8, stepX * 0.56));
+  const barW = Math.min(40, Math.max(8, stepX * 0.6));
+  const showBarTotals = n <= 18;
+  const rotateLabels = n > 10;
 
   const yPos = (val: number) => padT + plotH - (val / maxY) * plotH;
 
@@ -71,86 +108,27 @@ export function Collections({
     .join(" ");
 
   return (
-    <section className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-baseline gap-2">
-          <span className="font-mono text-sm font-bold text-fg-subtle">04</span>
-          <h2 className="text-lg font-semibold text-fg">
-            Recaudación: Cobrado vs. Programado
-          </h2>
-        </div>
-        {granNote && (
-          <span className="rounded-md bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 border border-amber-200">
-            {granNote}
-          </span>
-        )}
-      </div>
-
-      <div className="rounded-xl border border-border-subtle bg-bg-surface p-5 shadow-xs space-y-5">
-        {/* 4 KPI Summary Cards */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-lg border border-border-subtle bg-bg-raised/40 p-4">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-fg-subtle">
-              Cobrado en el periodo
+    <section className="pt-2">
+      <SectionHeader
+        index="04"
+        title="Recaudación: cobrado vs. programado"
+        description="Barras = cobrado (principal + ingresos). Línea punteada = programado aproximado. Clic en una barra o punto para ver el detalle."
+        rightSlot={
+          granNote ? (
+            <span className="rounded-full border border-[#E8A849]/35 bg-[#231A0E] px-2.5 py-0.5 text-[11px] font-medium text-[#F5D6A3]">
+              {granNote}
             </span>
-            <div className="mt-1 text-xl font-bold text-fg">
-              {fmtMoney(totalCollected)}
-            </div>
-            <div className="text-xs text-fg-muted">
-              Principal + intereses y cargos reales
-            </div>
-          </div>
+          ) : undefined
+        }
+      />
 
-          <div className="rounded-lg border border-border-subtle bg-bg-raised/40 p-4">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-fg-subtle">
-              Programado (aprox.)
-            </span>
-            <div className="mt-1 text-xl font-bold text-fg">
-              {fmtMoney(totalScheduled)}
-            </div>
-            <div className="text-xs text-fg-muted">
-              Proyección lineal de cuotas desde desembolso
-            </div>
-          </div>
-
-          <div className="rounded-lg border border-border-subtle bg-bg-raised/40 p-4">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-fg-subtle">
-                Eficiencia de cobro
-              </span>
-              <span
-                className={`rounded border px-1.5 py-0.5 text-xs font-bold ${effClass}`}
-              >
-                {efficiencyPct !== null ? `${efficiencyPct.toFixed(1)}%` : "—"}
-              </span>
-            </div>
-            <div className="mt-1 text-xl font-bold text-fg">
-              {efficiencyPct !== null ? `${Math.round(efficiencyPct)}%` : "—"}
-            </div>
-            <div className="text-xs text-fg-muted">
-              cobrado ÷ programado
-            </div>
-          </div>
-
-          <div className="rounded-lg border border-border-subtle bg-bg-raised/40 p-4">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-fg-subtle">
-              Enviado a provisión
-            </span>
-            <div className="mt-1 text-xl font-bold text-fg">
-              {fmtMoney(totalProvision)}
-            </div>
-            <div className="text-xs text-fg-muted">
-              traspasos a provisión
-            </div>
-          </div>
-        </div>
-
+      <div className="board-card relative p-5">
         {/* SVG Chart */}
         {buckets.length > 0 ? (
           <div className="overflow-x-auto">
             <svg
               viewBox={`0 0 ${width} ${height}`}
-              className="w-full min-w-[600px] h-auto select-none"
+              className="block h-auto w-full min-w-[600px] select-none overflow-visible"
             >
               {/* Horizontal grid lines */}
               {[0, 0.25, 0.5, 0.75, 1].map((t) => {
@@ -163,75 +141,118 @@ export function Collections({
                       y1={y}
                       x2={width - padR}
                       y2={y}
-                      stroke="#E7E4F1"
+                      stroke="#251E35"
                       strokeDasharray={t === 0 ? undefined : "3 3"}
                     />
                     <text
                       x={padL - 8}
                       y={y + 3}
                       textAnchor="end"
-                      className="fill-fg-subtle text-[10px] font-mono"
+                      fontSize="10"
+                      fill="#8F85A3"
                     >
-                      {fmtMoney(val)}
+                      ${fmtK(val)}
                     </text>
                   </g>
                 );
               })}
 
-              {/* Stacked Bars (Principal #620494 + Ingresos #C89CE6) */}
+              {/* Stacked Bars (Principal #8B2FC9 + Ingresos #D9B8F0 with 2px gap) */}
               {buckets.map((b, i) => {
                 const cx = padL + i * stepX + stepX / 2;
                 const x = cx - barW / 2;
                 const prinH = (b.prin / maxY) * plotH;
                 const incH = (b.inc / maxY) * plotH;
+                const gap = prinH > 1 && incH > 1 ? 2 : 0;
                 const yPrin = padT + plotH - prinH;
-                const yInc = yPrin - incH;
+                const yInc = yPrin - incH - gap;
+                const barTop = padT + plotH - prinH - incH - gap;
                 const showLabel =
-                  n <= 14 || i % Math.ceil(n / 12) === 0 || i === n - 1;
+                  n <= 24 || i % Math.ceil(n / 20) === 0 || i === n - 1;
+                const logro =
+                  b.sched > 0 ? `${Math.round((b.total / b.sched) * 100)}%` : "—";
+                const labelText = shortLab(b.key);
 
                 return (
                   <g key={b.key}>
                     {b.total > 0 && (
                       <g
-                        className="cursor-pointer transition-opacity hover:opacity-85"
+                        className="cursor-pointer transition-[filter] hover:brightness-115"
                         onClick={() =>
                           onTriggerModal(
-                            `Cobrado · ${b.key}`,
+                            `Cobrado · ${labelText}`,
                             `Total: ${fmtMoney(b.total)} (Principal ${fmtMoney(b.prin)} + Ingresos ${fmtMoney(b.inc)})`,
                             PAY_COLS,
                             b.payDrillRows,
                             `cobrado_${b.key.replace(/\W+/g, "_")}`,
                           )
                         }
+                        onMouseMove={(e) =>
+                          setTip({
+                            x: e.clientX + 14,
+                            y: e.clientY + 14,
+                            title: labelText,
+                            lines: [
+                              `Cobrado: ${fmtMoney(b.total)}`,
+                              `Principal: ${fmtMoney(b.prin)} · Ingresos: ${fmtMoney(b.inc)}`,
+                              `Programado: ${fmtMoney(b.sched)} · Logro ${logro}`,
+                            ],
+                            hint: "clic para ver cobros por préstamo",
+                          })
+                        }
+                        onMouseLeave={() => setTip(null)}
                       >
-                        <title>{`${b.key} · Cobrado: ${fmtMoney(b.total)} (Principal: ${fmtMoney(b.prin)}, Ingresos: ${fmtMoney(b.inc)})`}</title>
-                        <rect
-                          x={x}
-                          y={yPrin}
-                          width={barW}
-                          height={Math.max(0, prinH)}
-                          fill="#620494"
-                          rx={1}
-                        />
-                        <rect
-                          x={x}
-                          y={yInc}
-                          width={barW}
-                          height={Math.max(0, incH)}
-                          fill="#C89CE6"
-                          rx={1}
-                        />
+                        {prinH > 0 && (
+                          <rect
+                            x={x}
+                            y={yPrin}
+                            width={barW}
+                            height={Math.max(0, prinH)}
+                            fill="#8B2FC9"
+                            rx={2}
+                          />
+                        )}
+                        {incH > 0 && (
+                          <rect
+                            x={x}
+                            y={yInc}
+                            width={barW}
+                            height={Math.max(0, incH)}
+                            fill="#D9B8F0"
+                            rx={2}
+                          />
+                        )}
                       </g>
+                    )}
+
+                    {showBarTotals && b.total > 0 && (
+                      <text
+                        x={cx}
+                        y={Math.max(12, barTop - 5)}
+                        textAnchor="middle"
+                        fontSize="9"
+                        fontWeight="600"
+                        fill="#E8DDF5"
+                        className="pointer-events-none"
+                      >
+                        {fmtK(b.total)}
+                      </text>
                     )}
 
                     {showLabel && (
                       <text
                         x={cx}
-                        y={height - 14}
-                        textAnchor="middle"
-                        className="fill-fg-muted text-[10px] font-mono"
+                        y={height - 12}
+                        textAnchor={rotateLabels ? "end" : "middle"}
+                        fontSize="9.5"
+                        fill="#8F85A3"
+                        transform={
+                          rotateLabels
+                            ? `rotate(-35 ${cx} ${height - 12})`
+                            : undefined
+                        }
                       >
-                        {b.key}
+                        {labelText}
                       </text>
                     )}
                   </g>
@@ -239,67 +260,178 @@ export function Collections({
               })}
 
               {/* Dashed line for Scheduled */}
-              {schedPoints.length > 1 && (
+              {hasExp && schedPoints.length > 1 && (
                 <polyline
                   fill="none"
-                  stroke="#8E85A2"
+                  stroke="#F4EFFA"
+                  strokeOpacity={0.85}
                   strokeWidth={2}
                   strokeDasharray="5 4"
                   points={polylinePoints}
+                  className="pointer-events-none"
                 />
               )}
 
               {/* Clickable points for Scheduled */}
-              {schedPoints.map(({ cx, cy, b }) =>
-                b.sched > 0 ? (
-                  <circle
-                    key={`sched-${b.key}`}
-                    cx={cx}
-                    cy={cy}
-                    r={4.5}
-                    fill="#FFFFFF"
-                    stroke="#8E85A2"
-                    strokeWidth={2}
-                    className="cursor-pointer hover:stroke-[3px] hover:stroke-white transition-colors"
-                    onClick={() =>
-                      onTriggerModal(
-                        `Programado · ${b.key}`,
-                        `Total programado: ${fmtMoney(b.sched)} (${b.expDrillRows.length} préstamos)`,
-                        EXP_COLS,
-                        b.expDrillRows,
-                        `programado_${b.key.replace(/\W+/g, "_")}`,
-                      )
-                    }
-                  >
-                    <title>{`${b.key} · Programado: ${fmtMoney(b.sched)}`}</title>
-                  </circle>
-                ) : null,
-              )}
+              {hasExp &&
+                schedPoints.map(({ cx, cy, b }) => {
+                  const labelText = shortLab(b.key);
+                  const logro =
+                    b.sched > 0
+                      ? `${Math.round((b.total / b.sched) * 100)}%`
+                      : "—";
+                  return b.sched > 0 ? (
+                    <circle
+                      key={`sched-${b.key}`}
+                      cx={cx}
+                      cy={cy}
+                      r={4}
+                      fill="#13111C"
+                      stroke="#FF6F16"
+                      strokeWidth={2}
+                      className="cursor-pointer transition-all hover:r-[5.5] hover:stroke-white"
+                      onClick={() =>
+                        onTriggerModal(
+                          `Programado · ${labelText}`,
+                          `Total programado: ${fmtMoney(b.sched)} (${b.expDrillRows.length} préstamos)`,
+                          EXP_COLS,
+                          b.expDrillRows,
+                          `programado_${b.key.replace(/\W+/g, "_")}`,
+                        )
+                      }
+                      onMouseMove={(e) =>
+                        setTip({
+                          x: e.clientX + 14,
+                          y: e.clientY + 14,
+                          title: `Programado · ${labelText}`,
+                          lines: [
+                            `Programado: ${fmtMoney(b.sched)}`,
+                            `Cobrado: ${fmtMoney(b.total)} · Logro ${logro}`,
+                          ],
+                          hint: "clic para ver cuotas programadas",
+                        })
+                      }
+                      onMouseLeave={() => setTip(null)}
+                    />
+                  ) : null;
+                })}
             </svg>
           </div>
         ) : (
-          <div className="rounded-lg border border-dashed border-border-strong p-6 text-center text-xs text-fg-muted">
+          <div className="rounded-[10px] border border-dashed border-[var(--b-line)] bg-[var(--b-surface-raised)]/60 px-4 py-4 text-center text-[11.5px] text-[var(--b-muted)]">
             No hay cobros ni cuotas programadas en la ventana seleccionada.
           </div>
         )}
 
-        {/* Legend */}
-        <div className="flex flex-wrap items-center gap-5 border-t border-border-subtle pt-3 text-xs text-fg-muted">
-          <div className="flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-xs bg-[#620494]" />
-            <span>Principal cobrado</span>
+        {/* Legend (.legend) */}
+        <div className="mt-3 flex flex-wrap items-center gap-4 text-[11px] text-[var(--b-muted)]">
+          <span className="inline-flex items-center gap-1.5">
+            <i
+              className="inline-block h-[10px] w-[10px] rounded-[3px] bg-[#8B2FC9]"
+              aria-hidden="true"
+            />
+            Principal
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <i
+              className="inline-block h-[10px] w-[10px] rounded-[3px] bg-[#D9B8F0]"
+              aria-hidden="true"
+            />
+            Ingresos (interés + mora + cargos)
+          </span>
+          {hasExp && (
+            <span className="inline-flex items-center gap-1.5">
+              <i
+                className="inline-block w-4 border-t-2 border-dashed border-[#F4EFFA]"
+                aria-hidden="true"
+              />
+              Programado (aprox.)
+            </span>
+          )}
+        </div>
+
+        {/* Summary Strip (.provrow) */}
+        <div className="mt-4 flex flex-wrap gap-x-9 gap-y-4 border-t border-[var(--b-line)] pt-3.5">
+          <div className="flex flex-col">
+            <span className="text-[10px] font-bold tracking-[0.05em] text-[var(--b-muted2)] uppercase">
+              Cobrado en el periodo
+            </span>
+            <span className="mt-0.5 font-board text-[20px] font-semibold text-[var(--b-ink)]">
+              {fmtMoney(totalCollected)}
+            </span>
+            <span className="text-[10.5px] text-[var(--b-muted)]">
+              principal + ingresos reales
+            </span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-xs bg-[#C89CE6]" />
-            <span>Ingresos cobrados (interés + mora + cargos)</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="inline-block h-0.5 w-4 border-b-2 border-dashed border-[#1E1622]" />
-            <span>Programado (clic en barra o punto para ver préstamos)</span>
+
+          {hasExp && (
+            <>
+              <div className="flex flex-col">
+                <span className="text-[10px] font-bold tracking-[0.05em] text-[var(--b-muted2)] uppercase">
+                  Programado (aprox.)
+                </span>
+                <span className="mt-0.5 font-board text-[20px] font-semibold text-[var(--b-ink)]">
+                  {fmtMoney(totalScheduled)}
+                </span>
+                <span className="text-[10.5px] text-[var(--b-muted)]">
+                  cuotas proyectadas
+                </span>
+              </div>
+
+              <div className="flex flex-col">
+                <span className="text-[10px] font-bold tracking-[0.05em] text-[var(--b-muted2)] uppercase">
+                  Eficiencia de cobro
+                </span>
+                <span
+                  className={`mt-0.5 font-board text-[20px] font-semibold ${effTone.text}`}
+                >
+                  {efficiencyPct !== null
+                    ? `${Math.round(efficiencyPct)}%`
+                    : "—"}
+                </span>
+                <span className="text-[10.5px] text-[var(--b-muted)]">
+                  cobrado ÷ programado · {effTone.label}
+                </span>
+              </div>
+            </>
+          )}
+
+          <div className="flex flex-col">
+            <span className="text-[10px] font-bold tracking-[0.05em] text-[var(--b-muted2)] uppercase">
+              Enviado a provisión
+            </span>
+            <span className="mt-0.5 font-board text-[20px] font-semibold text-[var(--b-ink)]">
+              {fmtMoney(totalProvision)}
+            </span>
+            <span className="text-[10.5px] text-[var(--b-muted)]">
+              traspasos a provisión
+            </span>
           </div>
         </div>
+
+        <div className="mt-3 text-[10.5px] leading-relaxed text-[var(--b-muted2)]">
+          Clic en una barra abre los pagos cobrados por préstamo; clic en un
+          punto naranja abre las cuotas programadas del periodo.
+        </div>
+
+        {/* Floating tooltip matching reference #tip */}
+        {tip && (
+          <div
+            className="pointer-events-none fixed z-50 max-w-[260px] rounded-lg border border-[#3B2F56] bg-[#191526]/95 px-2.5 py-1.5 text-[11.5px] leading-snug text-[#F4EFFA] shadow-[0_10px_24px_-6px_rgba(0,0,0,0.65)]"
+            style={{ left: tip.x, top: tip.y }}
+          >
+            <div className="font-board font-bold text-white">{tip.title}</div>
+            {tip.lines.map((line, idx) => (
+              <div key={idx} className="text-[#D9B8F0]">
+                {line}
+              </div>
+            ))}
+            <div className="text-[10.5px] italic text-[var(--b-muted2)]">
+              {tip.hint}
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );
 }
-

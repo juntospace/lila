@@ -48,7 +48,7 @@
 //   pair are auto-confirmed (the bank kept the funds). No date filter
 //   is applied — the linker trusts reference order alone.
 
-import type { SupabaseClient } from "npm:@supabase/supabase-js@2";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 import {
   groupDABatches,
@@ -887,11 +887,15 @@ async function recomputePRStates(
 
   const maxAccountDate: string | null = (maxTxnData?.posted_at as string | null) ?? null;
 
-  // Fetch the latest upload to check for same-day compensation metadata
+  // Fetch the most recent upload by coverage & statement timestamp (not just
+  // upload insertion order) so backfilling an older historical file never
+  // overrides today's compensation metadata.
   const { data: latestUploadData } = await supabase
     .from("recon_uploads")
     .select("statement_downloaded_at, saldo_diferido_minor, date_range_end")
     .eq("account_id", accountId)
+    .order("date_range_end", { ascending: false, nullsFirst: false })
+    .order("statement_downloaded_at", { ascending: false, nullsFirst: false })
     .order("uploaded_at", { ascending: false })
     .limit(1)
     .maybeSingle();
@@ -926,7 +930,30 @@ async function recomputePRStates(
     day: "2-digit",
   }).format(new Date());
 
-  const isMaxDatePast = maxAccountDate ? maxAccountDate < todayInPanama : false;
+  // If the latest statement covering maxAccountDate explicitly reported
+  // saldo_diferido_minor > 0 and no statement covering a later date has been
+  // uploaded yet, keep maxAccountDate open even after midnight — otherwise a
+  // morning recompute before uploading today's file would prematurely confirm
+  // batches whose DAs haven't arrived yet.
+  let hasExplicitPendingDiferido = false;
+  if (
+    maxAccountDate &&
+    latestUploadData?.saldo_diferido_minor !== null &&
+    latestUploadData?.saldo_diferido_minor !== undefined &&
+    (!latestUploadData.date_range_end ||
+      (latestUploadData.date_range_end as string) <= maxAccountDate)
+  ) {
+    try {
+      hasExplicitPendingDiferido = BigInt(latestUploadData.saldo_diferido_minor) > 0n;
+    } catch {
+      hasExplicitPendingDiferido = false;
+    }
+  }
+
+  const isMaxDatePast =
+    maxAccountDate != null &&
+    maxAccountDate < todayInPanama &&
+    !hasExplicitPendingDiferido;
   const isMaxDateClosed = isMaxDatePast || sameDayConfirmedEligible;
 
   const cutoffDate = maxAccountDate

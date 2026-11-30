@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { rangeIntersection, rangeMinus, rangeOrNull } from "@/lib/recon/bac/ingest";
+import { rangeIntersection, rangeMinus, rangeOrNull } from "@/supabase/functions/bac-recon/ingest.ts";
 
 describe("rangeOrNull", () => {
   it("returns the range when both ends are non-empty", () => {

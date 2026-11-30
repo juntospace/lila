@@ -6,13 +6,13 @@ import {
   linkAllBatches,
   type DARowForBatch,
   type PRRowForBatch,
-} from "@/lib/recon/bac/batches";
+} from "@/supabase/functions/bac-recon/batches.ts";
 import {
   extractPRPayerName,
   namesMatch,
   normalizeName,
-} from "@/lib/recon/bac/classify";
-import { parseBACSheet } from "@/lib/recon/bac/parser";
+} from "@/supabase/functions/bac-recon/classify.ts";
+import { parseBACSheet } from "@/supabase/functions/bac-recon/parser.ts";
 
 describe("Scalability and Volume Benchmark", () => {
   // Benchmark scenarios: N = 1,000 and N = 10,000 for standard runs,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseDAReference, parsePRReference } from "@/lib/recon/bac/references";
+import { parseDAReference, parsePRReference } from "@/supabase/functions/bac-recon/references.ts";
 
 describe("parsePRReference", () => {
   it("parses real BAC PR refs (type=62, 5-digit sequence)", () => {

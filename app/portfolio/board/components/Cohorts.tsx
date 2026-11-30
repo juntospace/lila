@@ -4,6 +4,8 @@ import React from "react";
 
 import { LOAN_COLS } from "@/lib/portfolio/board-compute";
 
+import { SectionHeader } from "./SectionHeader";
+
 export interface CohortRow {
   lab: string;
   gestion: string;
@@ -37,75 +39,82 @@ export function Cohorts({
   const fmtPct = (x: number, d = 1) => (x || 0).toFixed(d) + "%";
 
   return (
-    <section className="space-y-3">
-      <div className="flex items-baseline gap-2">
-        <span className="font-mono text-sm font-bold text-fg-subtle">06</span>
-        <h2 className="text-lg font-semibold text-fg">
-          Cosechas por periodo de desembolso
-        </h2>
-      </div>
+    <section className="pt-2">
+      <SectionHeader
+        index="06"
+        title="Cosechas por periodo de desembolso"
+        description="Corte de gestión: junio 2025. Clic en el número de préstamos abre la lista."
+      />
 
-      <div className="overflow-x-auto rounded-xl border border-border-subtle bg-bg-surface p-5 shadow-xs">
-        <table className="w-full border-collapse text-left text-xs">
-          <thead>
-            <tr className="border-b border-border-subtle text-[10px] uppercase tracking-wider text-fg-subtle">
-              <th className="py-2.5 px-3">Periodo</th>
-              <th className="py-2.5 px-3">Gestión</th>
-              <th className="py-2.5 px-3 text-right">Préstamos</th>
-              <th className="py-2.5 px-3 text-right">Saldo</th>
-              <th className="py-2.5 px-3 text-right">CeR 30+</th>
-              <th className="py-2.5 px-3 text-right">CeR 90+</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-border-subtle">
-            {cohorts.map((c) => (
-              <tr key={c.lab} className="hover:bg-bg-raised/50">
-                <td className="py-2.5 px-3 font-mono font-medium text-fg">
-                  {c.lab}
-                </td>
-                <td className="py-2.5 px-3">
-                  <span
-                    className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                      c.gestion === "Anterior"
-                        ? "bg-stone-800 text-stone-100"
-                        : "bg-[#F1E6F8] text-[#4C0374]"
-                    }`}
-                  >
-                    {c.gestion}
-                  </span>
-                </td>
-                <td className="py-2.5 px-3 text-right font-mono">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onTriggerModal(
-                        `Cosecha ${c.lab}`,
-                        `${c.count} préstamos · ${fmtMoney(c.bal)}`,
-                        LOAN_COLS,
-                        c.ids.map(getLoanRow),
-                        `cosecha_${c.lab.replace(/\W+/g, "_")}`,
-                      )
-                    }
-                    className="cursor-pointer text-[#620494] underline hover:text-[#4C0374]"
-                  >
-                    {c.count}
-                  </button>
-                </td>
-                <td className="py-2.5 px-3 text-right font-mono text-fg">
-                  {fmtMoney(c.bal)}
-                </td>
-                <td className="py-2.5 px-3 text-right font-mono text-fg">
-                  {c.bal > 0 ? fmtPct((c.d30 / c.bal) * 100, 0) : "—"}
-                </td>
-                <td className="py-2.5 px-3 text-right font-mono text-fg">
-                  {c.bal > 0 ? fmtPct((c.d90 / c.bal) * 100, 0) : "—"}
-                </td>
+      <div className="board-card overflow-x-auto p-5">
+        {cohorts.length === 0 ? (
+          <div className="rounded-[10px] border border-dashed border-[var(--b-line)] bg-[var(--b-surface-raised)]/60 px-4 py-4 text-center text-[11.5px] text-[var(--b-muted)]">
+            Sin cosechas para los filtros elegidos.
+          </div>
+        ) : (
+          <table className="w-full border-collapse text-left text-[12.5px]">
+            <thead>
+              <tr className="border-b border-[var(--b-line)] text-[10.5px] font-semibold tracking-[0.04em] text-[var(--b-muted2)] uppercase">
+                <th className="px-2.5 py-2">Periodo</th>
+                <th className="px-2.5 py-2">Gestión</th>
+                <th className="px-2.5 py-2 text-right">Préstamos</th>
+                <th className="px-2.5 py-2 text-right">Saldo</th>
+                <th className="px-2.5 py-2 text-right">CeR 30+</th>
+                <th className="px-2.5 py-2 text-right">CeR 90+</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-[var(--b-line-subtle)]">
+              {cohorts.map((c) => (
+                <tr
+                  key={c.lab}
+                  className="transition-colors hover:bg-[var(--b-surface-raised)]/65"
+                >
+                  <td className="px-2.5 py-2.5 font-semibold text-[var(--b-ink)]">
+                    {c.lab}
+                  </td>
+                  <td className="px-2.5 py-2.5">
+                    <span
+                      className={`inline-block rounded-full px-2.5 py-[2px] text-[10px] font-semibold ${
+                        c.gestion === "Anterior"
+                          ? "border border-[#3D3354] bg-[#241E33] text-[#C9C0DA]"
+                          : "border border-[#A855F7]/35 bg-[#620494]/35 text-[#E8D0FA]"
+                      }`}
+                    >
+                      {c.gestion}
+                    </span>
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onTriggerModal(
+                          `Cosecha ${c.lab}`,
+                          `${c.count} préstamos · ${fmtMoney(c.bal)}`,
+                          LOAN_COLS,
+                          c.ids.map(getLoanRow),
+                          `cosecha_${c.lab.replace(/\W+/g, "_")}`,
+                        )
+                      }
+                      className="cursor-pointer font-semibold text-[#D9B8F0] underline decoration-dotted underline-offset-[3px] transition hover:text-white"
+                    >
+                      {c.count.toLocaleString("en-US")}
+                    </button>
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right text-[var(--b-ink)]">
+                    {fmtMoney(c.bal)}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right text-[var(--b-ink)]">
+                    {c.bal > 0 ? fmtPct((c.d30 / c.bal) * 100, 0) : "—"}
+                  </td>
+                  <td className="px-2.5 py-2.5 text-right text-[var(--b-ink)]">
+                    {c.bal > 0 ? fmtPct((c.d90 / c.bal) * 100, 0) : "—"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
     </section>
   );
 }
-

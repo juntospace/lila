@@ -4,8 +4,27 @@ import React, { useState } from "react";
 
 import type { DelinqPoint } from "@/lib/portfolio/board-compute";
 
+import { SectionHeader } from "./SectionHeader";
+
 interface DelinquencyProps {
   points: DelinqPoint[];
+}
+
+function fmtK(v: number): string {
+  const n = v || 0;
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+  if (n >= 1e3) return Math.round(n / 1e3) + "k";
+  return String(Math.round(n));
+}
+
+function shortLab(l: string): string {
+  const q = /^(\d{4})-Q(\d)$/.exec(l);
+  if (q) return `T${q[2]}/${q[1].slice(2)}`;
+  const m = /^(\d{4})-(\d{2})$/.exec(l);
+  if (m) return `${m[2]}/${m[1].slice(2)}`;
+  const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(l);
+  if (d) return `${d[3]}/${d[2]}`;
+  return l;
 }
 
 export function Delinquency({ points }: DelinquencyProps) {
@@ -15,11 +34,11 @@ export function Delinquency({ points }: DelinquencyProps) {
     "$" + Math.round(x || 0).toLocaleString("en-US");
 
   const width = 880;
-  const height = 260;
-  const padL = 68;
-  const padR = 52;
-  const padT = 20;
-  const padB = 42;
+  const height = 250;
+  const padL = 58;
+  const padR = 48;
+  const padT = 18;
+  const padB = 38;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
 
@@ -29,7 +48,7 @@ export function Delinquency({ points }: DelinquencyProps) {
   const xPos = (i: number) =>
     n <= 1 ? padL + plotW / 2 : padL + (i / (n - 1)) * plotW;
   const yDollar = (v: number) => padT + plotH - (v / maxDollar) * plotH;
-  // Right axis: fixed 0-100% scale (Fase 3.5)
+  // Right axis: fixed 0-100% scale
   const yPct = (pct: number) =>
     padT + plotH - (Math.min(100, Math.max(0, pct)) / 100) * plotH;
 
@@ -44,23 +63,22 @@ export function Delinquency({ points }: DelinquencyProps) {
     .join(" ");
 
   return (
-    <section className="space-y-3">
-      <div className="flex items-baseline gap-2">
-        <span className="font-mono text-sm font-bold text-fg-subtle">05</span>
-        <h2 className="text-lg font-semibold text-fg">
-          Evolución de la morosidad
-        </h2>
-      </div>
+    <section className="pt-2">
+      <SectionHeader
+        index="05"
+        title="Evolución de la morosidad"
+        description="Saldo en mora en $ (eje izq.) y % de la cartera (eje der., 0–100) en el tiempo."
+      />
 
-      <div className="rounded-xl border border-border-subtle bg-bg-surface p-5 shadow-xs space-y-4">
+      <div className="board-card space-y-3.5 p-5">
         {points.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-border-strong p-6 text-center text-xs text-fg-muted">
+          <div className="rounded-[10px] border border-dashed border-[var(--b-line)] bg-[var(--b-surface-raised)]/60 px-4 py-4 text-center text-[11.5px] text-[var(--b-muted)]">
             No hay puntos de morosidad en el rango y filtros seleccionados.
           </div>
         ) : (
           <>
             {points.length === 1 && (
-              <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+              <div className="rounded-[10px] border border-[#E8A849]/30 bg-[#231A0E] px-3.5 py-2 text-xs text-[#F5D6A3]">
                 Solo hay 1 instantánea en este periodo ({points[0].date}). Carga
                 más cortes históricos para visualizar la tendencia temporal.
               </div>
@@ -69,7 +87,7 @@ export function Delinquency({ points }: DelinquencyProps) {
             <div className="overflow-x-auto">
               <svg
                 viewBox={`0 0 ${width} ${height}`}
-                className="w-full min-w-[600px] h-auto select-none"
+                className="block h-auto w-full min-w-[600px] select-none overflow-visible"
               >
                 {/* Grid lines + Left ($) & Right (0-100%) axes */}
                 {[0, 0.25, 0.5, 0.75, 1].map((t) => {
@@ -83,24 +101,24 @@ export function Delinquency({ points }: DelinquencyProps) {
                         y1={y}
                         x2={width - padR}
                         y2={y}
-                        stroke="#E7E4F1"
+                        stroke="#251E35"
                         strokeDasharray={t === 0 ? undefined : "3 3"}
                       />
-                      {/* Left Axis: $ */}
                       <text
                         x={padL - 8}
                         y={y + 3}
                         textAnchor="end"
-                        className="fill-fg-subtle text-[10px] font-mono"
+                        fontSize="10"
+                        fill="#8F85A3"
                       >
-                        {fmtMoney(valDollar)}
+                        ${fmtK(valDollar)}
                       </text>
-                      {/* Right Axis: Fixed 0-100% */}
                       <text
                         x={width - padR + 8}
                         y={y + 3}
                         textAnchor="start"
-                        className="fill-fg-subtle text-[10px] font-mono"
+                        fontSize="10"
+                        fill="#8F85A3"
                       >
                         {Math.round(valPct)}%
                       </text>
@@ -113,20 +131,20 @@ export function Delinquency({ points }: DelinquencyProps) {
                   <>
                     <polyline
                       fill="none"
-                      stroke="#620494"
-                      strokeWidth={2.5}
+                      stroke="#A855F7"
+                      strokeWidth={2.4}
                       points={lineD30}
                     />
                     <polyline
                       fill="none"
-                      stroke="#D9743B"
-                      strokeWidth={2}
+                      stroke="#E56B6B"
+                      strokeWidth={2.4}
                       strokeDasharray="5 3"
                       points={linePct30}
                     />
                     <polyline
                       fill="none"
-                      stroke="#973A4A"
+                      stroke="#FF9A52"
                       strokeWidth={2}
                       strokeDasharray="2 3"
                       points={linePct90}
@@ -140,49 +158,43 @@ export function Delinquency({ points }: DelinquencyProps) {
                   const showLabel =
                     n <= 12 || i % Math.ceil(n / 10) === 0 || i === n - 1;
                   const isHovered = hoveredIdx === i;
-                  const fullTooltip = `${p.date}\nMora: ${fmtMoney(p.d30)}\n% mora: ${p.pct30.toFixed(1)}%`;
 
                   return (
                     <g key={p.key} className="pointer-events-none">
                       <circle
                         cx={cx}
                         cy={yDollar(p.d30)}
-                        r={isHovered ? 6 : 4}
-                        fill="#620494"
-                        stroke={isHovered ? "#FFFFFF" : undefined}
-                        strokeWidth={isHovered ? 2 : undefined}
-                      >
-                        <title>{fullTooltip}</title>
-                      </circle>
+                        r={isHovered ? 5.5 : 3.5}
+                        fill="#A855F7"
+                        stroke={isHovered ? "#FFFFFF" : "#13111C"}
+                        strokeWidth={isHovered ? 2 : 1}
+                      />
                       <circle
                         cx={cx}
                         cy={yPct(p.pct30)}
-                        r={isHovered ? 6 : 4}
-                        fill="#D9743B"
-                        stroke={isHovered ? "#FFFFFF" : undefined}
-                        strokeWidth={isHovered ? 2 : undefined}
-                      >
-                        <title>{fullTooltip}</title>
-                      </circle>
+                        r={isHovered ? 5.5 : 3.5}
+                        fill="#E56B6B"
+                        stroke={isHovered ? "#FFFFFF" : "#13111C"}
+                        strokeWidth={isHovered ? 2 : 1}
+                      />
                       <circle
                         cx={cx}
                         cy={yPct(p.pct90)}
-                        r={isHovered ? 5.5 : 3.5}
-                        fill="#973A4A"
-                        stroke={isHovered ? "#FFFFFF" : undefined}
-                        strokeWidth={isHovered ? 1.5 : undefined}
-                      >
-                        <title>{`${p.date}\nCeR 90+: ${p.pct90.toFixed(1)}%`}</title>
-                      </circle>
+                        r={isHovered ? 5 : 3}
+                        fill="#FF9A52"
+                        stroke={isHovered ? "#FFFFFF" : "#13111C"}
+                        strokeWidth={isHovered ? 1.5 : 1}
+                      />
 
                       {showLabel && (
                         <text
                           x={cx}
-                          y={height - 14}
+                          y={height - 12}
                           textAnchor="middle"
-                          className="fill-fg-muted text-[10px] font-mono"
+                          fontSize="9.5"
+                          fill="#8F85A3"
                         >
-                          {p.key}
+                          {shortLab(p.key)}
                         </text>
                       )}
                     </g>
@@ -195,9 +207,10 @@ export function Delinquency({ points }: DelinquencyProps) {
                   const colW = n <= 1 ? plotW : plotW / (n - 1);
                   const xStart = n <= 1 ? padL : Math.max(padL, cx - colW / 2);
                   const xEnd =
-                    n <= 1 ? padL + plotW : Math.min(width - padR, cx + colW / 2);
-                  const actualW = Math.max(12, xEnd - xStart);
-                  const fullTooltip = `${p.date}\nMora: ${fmtMoney(p.d30)}\n% mora: ${p.pct30.toFixed(1)}%`;
+                    n <= 1
+                      ? padL + plotW
+                      : Math.min(width - padR, cx + colW / 2);
+                  const actualW = Math.max(16, xEnd - xStart);
 
                   return (
                     <rect
@@ -210,106 +223,124 @@ export function Delinquency({ points }: DelinquencyProps) {
                       className="cursor-pointer"
                       onMouseEnter={() => setHoveredIdx(i)}
                       onMouseLeave={() => setHoveredIdx(null)}
-                    >
-                      <title>{fullTooltip}</title>
-                    </rect>
+                    />
                   );
                 })}
 
-                {/* Interactive Tooltip matching reference report */}
-                {hoveredIdx !== null && points[hoveredIdx] && (
+                {/* Interactive Tooltip Card */}
+                {hoveredIdx !== null &&
+                  points[hoveredIdx] &&
                   (() => {
                     const p = points[hoveredIdx];
                     const cx = xPos(hoveredIdx);
-                    const tooltipW = 140;
-                    const tooltipH = 58;
+                    const tooltipW = 158;
+                    const tooltipH = 74;
                     const tooltipX =
                       cx + 12 + tooltipW > width - padR
                         ? cx - tooltipW - 12
                         : cx + 12;
                     const tooltipY = Math.max(
                       padT + 4,
-                      Math.min(yPct(p.pct30) - 10, height - padB - tooltipH),
+                      Math.min(yPct(p.pct30) - 12, height - padB - tooltipH),
                     );
 
                     return (
-                      <g className="pointer-events-none transition-all duration-75">
-                        {/* Guideline */}
+                      <g className="pointer-events-none">
                         <line
                           x1={cx}
                           y1={padT}
                           x2={cx}
                           y2={padT + plotH}
-                          stroke="#71717A"
+                          stroke="#5B4D78"
                           strokeDasharray="3 3"
                           strokeWidth={1}
-                          opacity={0.7}
                         />
 
-                        {/* Tooltip Card */}
                         <rect
                           x={tooltipX}
                           y={tooltipY}
                           width={tooltipW}
                           height={tooltipH}
                           rx={8}
-                          fill="#18181B"
-                          stroke="#3F3F46"
+                          fill="#191526"
+                          stroke="#3B2F56"
                           strokeWidth={1}
-                          filter="drop-shadow(0 4px 6px rgba(0, 0, 0, 0.4))"
                         />
                         <text
                           x={tooltipX + 10}
-                          y={tooltipY + 18}
+                          y={tooltipY + 17}
                           fill="#FFFFFF"
                           fontSize="11"
                           fontWeight="700"
-                          fontFamily="monospace"
                         >
                           {p.date}
                         </text>
                         <text
                           x={tooltipX + 10}
                           y={tooltipY + 34}
-                          fill="#E4E4E7"
-                          fontSize="11"
+                          fill="#D4CBE3"
+                          fontSize="10.5"
                         >
-                          Mora: <tspan fontWeight="bold" fill="#C084FC">{fmtMoney(p.d30)}</tspan>
+                          Mora 30+:{" "}
+                          <tspan fontWeight="700" fill="#D9B8F0">
+                            {fmtMoney(p.d30)}
+                          </tspan>
                         </text>
                         <text
                           x={tooltipX + 10}
                           y={tooltipY + 49}
-                          fill="#E4E4E7"
-                          fontSize="11"
+                          fill="#D4CBE3"
+                          fontSize="10.5"
                         >
-                          % mora: <tspan fontWeight="bold" fill="#FB923C">{p.pct30.toFixed(1)}%</tspan>
+                          CeR 30+:{" "}
+                          <tspan fontWeight="700" fill="#FCA5A5">
+                            {p.pct30.toFixed(1)}%
+                          </tspan>
+                        </text>
+                        <text
+                          x={tooltipX + 10}
+                          y={tooltipY + 64}
+                          fill="#D4CBE3"
+                          fontSize="10.5"
+                        >
+                          CeR 90+:{" "}
+                          <tspan fontWeight="700" fill="#FFBD8A">
+                            {p.pct90.toFixed(1)}%
+                          </tspan>
                         </text>
                       </g>
                     );
-                  })()
-                )}
+                  })()}
               </svg>
             </div>
           </>
         )}
 
-        {/* Legend */}
-        <div className="flex flex-wrap items-center gap-5 border-t border-border-subtle pt-3 text-xs text-fg-muted">
-          <div className="flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-[#620494]" />
-            <span>Saldo en mora 30+ ($ eje izq.)</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-[#D9743B]" />
-            <span>CeR 30+ (% eje der. 0–100%)</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-[#973A4A]" />
-            <span>CeR 90+ (% eje der. 0–100%)</span>
-          </div>
+        {/* Legend (.legend) */}
+        <div className="flex flex-wrap items-center gap-4 text-[11px] text-[var(--b-muted)]">
+          <span className="inline-flex items-center gap-1.5">
+            <i
+              className="inline-block h-[10px] w-[10px] rounded-[3px] bg-[#A855F7]"
+              aria-hidden="true"
+            />
+            Saldo en mora 30+ ($, izq.)
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <i
+              className="inline-block w-4 border-t-2 border-dashed border-[#E56B6B]"
+              aria-hidden="true"
+            />
+            CeR 30+ (% der., 0–100)
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <i
+              className="inline-block w-4 border-t-2 border-dotted border-[#FF9A52]"
+              aria-hidden="true"
+            />
+            CeR 90+ (% der., 0–100)
+          </span>
         </div>
       </div>
     </section>
   );
 }
-

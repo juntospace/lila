@@ -68,6 +68,10 @@ export function classifyBACRow(row: Pick<BACRow, "code" | "postedAt">): RowClass
 
 // =============================================================
 // Row hashing — idempotent re-uploads collapse on (account_id, row_hash)
+//
+// Identity excludes running balanceMinor (which shifts intraday when BAC
+// interleaves or reorders postings) and uses a 1-based occurrence index
+// within each group of identical logical rows in a full-day export.
 // =============================================================
 
 export interface RowHashInput {
@@ -78,23 +82,29 @@ export interface RowHashInput {
   description: string;
   debitMinor: bigint;
   creditMinor: bigint;
-  balanceMinor: bigint;
+  /** 1-based occurrence index for identical rows on the same day. Defaults to 1. */
+  occurrenceIndex?: number;
 }
 
-export async function computeRowHash(input: RowHashInput): Promise<string> {
+export function normalizeHashDescription(desc: string): string {
+  return desc.trim().replace(/\s+/g, " ");
+}
+
+function buildRowHashBaseKey(input: Omit<RowHashInput, "occurrenceIndex">): string {
   // \x1F (unit separator) is a control char that won't appear in any field
   // we're hashing, so concatenation is unambiguous.
-  const parts = [
+  return [
     input.accountId,
     input.postedAt,
-    input.reference,
-    input.code,
-    input.description,
+    input.reference.trim(),
+    input.code.trim().toUpperCase(),
+    normalizeHashDescription(input.description),
     input.debitMinor.toString(),
     input.creditMinor.toString(),
-    input.balanceMinor.toString(),
-  ];
-  const str = parts.join("\x1F");
+  ].join("\x1F");
+}
+
+async function sha256Hex(str: string): Promise<string> {
   const encoder = new TextEncoder();
   const hashBuffer = await crypto.subtle.digest("SHA-256", encoder.encode(str));
   return Array.from(new Uint8Array(hashBuffer))
@@ -102,8 +112,46 @@ export async function computeRowHash(input: RowHashInput): Promise<string> {
     .join("");
 }
 
+export async function computeRowHash(input: RowHashInput): Promise<string> {
+  const occurrence = input.occurrenceIndex ?? 1;
+  const baseKey = buildRowHashBaseKey(input);
+  return sha256Hex(`${baseKey}\x1F${occurrence}`);
+}
+
+/**
+ * Compute order-invariant, balance-independent row hashes for all rows in a
+ * BAC statement export. Within each group of logically identical rows, rows
+ * receive occurrence indices 1, 2, 3... so legitimate repeated rows in the
+ * same file stay distinct while re-ingesting overlapping/reordered exports
+ * produces the exact same set of hashes.
+ */
+export async function computeRowHashesWithOccurrence(
+  accountId: string,
+  rows: Pick<
+    BACRow,
+    "postedAt" | "reference" | "code" | "description" | "debitMinor" | "creditMinor"
+  >[],
+): Promise<string[]> {
+  const counts = new Map<string, number>();
+  const payloads = rows.map((r) => {
+    const baseKey = buildRowHashBaseKey({
+      accountId,
+      postedAt: r.postedAt,
+      reference: r.reference,
+      code: r.code,
+      description: r.description,
+      debitMinor: r.debitMinor,
+      creditMinor: r.creditMinor,
+    });
+    const occ = (counts.get(baseKey) ?? 0) + 1;
+    counts.set(baseKey, occ);
+    return `${baseKey}\x1F${occ}`;
+  });
+  return Promise.all(payloads.map(sha256Hex));
+}
+
 export async function computeFileSha256(bytes: Uint8Array): Promise<string> {
-  const hashBuffer = await crypto.subtle.digest("SHA-256", bytes);
+  const hashBuffer = await crypto.subtle.digest("SHA-256", bytes as BufferSource);
   return Array.from(new Uint8Array(hashBuffer))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");

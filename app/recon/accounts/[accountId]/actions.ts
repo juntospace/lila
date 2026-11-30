@@ -7,8 +7,8 @@ import {
   extractPRPayerName,
   normalizeName,
   parseDvtoDescription,
+  type RecomputeStats,
 } from "@/lib/recon/bac";
-import { type RecomputeStats } from "@/lib/recon/bac/recompute";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export type BackfillResult = {
@@ -79,7 +79,7 @@ export async function recomputeAccountAction(
   accountId: string,
   options?: { windowDays?: number; fromDate?: string; fullLifetime?: boolean },
 ): Promise<RecomputeActionResult> {
-  const session = await requirePermission("recon:write");
+  await requirePermission("recon:write");
   const supabase = await createSupabaseServerClient();
 
   try {
@@ -95,19 +95,19 @@ export async function recomputeAccountAction(
       });
 
       if (error || data?.error) {
-        console.warn(
-          "Edge Function bg-recon-recompute failed, falling back to direct server recompute:",
-          error || data?.error,
-        );
-        const { recomputeBgAccount } = await import("@/lib/recon/bg/recompute");
-        await recomputeBgAccount(supabase, accountId);
+        return {
+          status: "error",
+          message:
+            (data?.error as string) ||
+            (error instanceof Error ? error.message : String(error)) ||
+            "BG recompute Edge Function failed.",
+        };
       }
 
       revalidatePath(`/recon/accounts/${accountId}`);
       return { status: "ok" };
     }
 
-    let stats: RecomputeStats;
     const { data, error } = await supabase.functions.invoke("bac-recon-recompute", {
       body: {
         account_id: accountId,
@@ -117,14 +117,17 @@ export async function recomputeAccountAction(
       },
     });
 
-    if (error || data?.error) {
-      // Fallback to local JS execution if Edge Function limits/fails (e.g. Supabase CLI local Deno worker limits)
-      console.warn("Edge Function recompute failed, falling back to direct server recompute:", error || data?.error);
-      const { recomputeAccount } = await import("@/lib/recon/bac/recompute");
-      stats = await recomputeAccount(supabase, accountId, session.userId, options);
-    } else {
-      stats = data.stats;
+    if (error || data?.error || !data?.stats) {
+      return {
+        status: "error",
+        message:
+          (data?.error as string) ||
+          (error instanceof Error ? error.message : String(error)) ||
+          "BAC recompute Edge Function failed.",
+      };
     }
+
+    const stats: RecomputeStats = data.stats;
 
     revalidatePath(`/recon/accounts/${accountId}`);
     return { status: "ok", stats };

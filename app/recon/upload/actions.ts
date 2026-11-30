@@ -1,25 +1,11 @@
 "use server";
 
-import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import * as XLSX from "xlsx";
 import { z } from "zod";
 
 import { requirePermission } from "@/lib/auth/guard";
-import { ingestBACFile, parseBACSheet, type IngestResult } from "@/lib/recon/bac";
-import { recomputeAccount } from "@/lib/recon/bac/recompute";
-import {
-  detectAndParseBgFile,
-  serializeBgParsedFile,
-  BG_PARSER_VERSION,
-  type BGAchDetailIngestResult,
-  type BGStatementIngestResult,
-  type BgParsedAchDetail,
-  type BgParsedStatement,
-  type BgParsedYappyReport,
-  type BgReconciliationSnapshot,
-} from "@/lib/recon/bg";
-import { recomputeBgAccount } from "@/lib/recon/bg/recompute";
+import type { IngestResult } from "@/lib/recon/bac";
+import type { BgReconciliationSnapshot } from "@/lib/recon/bg";
 import {
   createSupabaseServerClient,
   createSupabaseServiceClient,
@@ -95,7 +81,7 @@ export async function createBankAccount(
 }
 
 // =============================================================
-// uploadStatement
+// uploadStatement (delegates 100% to Supabase Edge Functions)
 // =============================================================
 
 const UploadSchema = z.object({
@@ -107,13 +93,30 @@ export type BACIngestSurface = IngestResult & {
   accountLabel?: string;
 };
 
-export type BGStatementIngestSurface = BGStatementIngestResult & {
+export type BGStatementIngestSurface = {
+  uploadId: string | null;
+  fileWasDuplicate: boolean;
+  rowsTotal: number;
+  rowsNew: number;
+  rowsDuplicate: number;
+  loanInflowRows: number;
+  nonLoanRows: number;
+  unknownCodeRows: number;
+  warnings: string[];
   rail: "bg";
   fileKind: "statement";
   accountLabel?: string;
 };
 
-export type BGAchDetailIngestSurface = BGAchDetailIngestResult & {
+export type BGAchDetailIngestSurface = {
+  uploadId: string | null;
+  fileWasDuplicate: boolean;
+  rowsTotal: number;
+  rowsNew: number;
+  rowsDuplicate: number;
+  approvedRows: number;
+  rejectedRows: number;
+  warnings: string[];
   rail: "bg";
   fileKind: "ach_detail";
   accountLabel?: string;
@@ -166,7 +169,7 @@ export async function uploadStatement(
 
   const rawFiles = formData.getAll("file").concat(formData.getAll("files"));
   const files = rawFiles.filter(
-    (f): f is File => f instanceof File && f.size > 0
+    (f): f is File => f instanceof File && f.size > 0,
   );
 
   if (files.length === 0) {
@@ -198,24 +201,22 @@ export async function uploadStatement(
   }
 
   const accountLabel = `${account.account_number} · ${account.holder_name}`;
+  const { publicEnv, serverEnv } = await import("@/lib/env");
+  const serviceKey = serverEnv().SUPABASE_SERVICE_ROLE_KEY;
 
   // ----- BG rail --------------------------------------------------------
   if (account.rail === "bg") {
     let duplicateFilesCount = 0;
     let newFilesCount = 0;
-    const newCachedFiles: Array<{
-      filename: string;
-      bytes: Uint8Array;
-      parsed: BgParsedStatement | BgParsedAchDetail | BgParsedYappyReport;
-    }> = [];
+    let totalNewRows = 0;
+    let hasStatement = false;
+    let hasAch = false;
+    let hasYappy = false;
     const warnings: string[] = [];
 
-    // Try delegating upload ingestion to bg-recon Edge Function
-    try {
-      const { publicEnv, serverEnv } = await import("@/lib/env");
-      const serviceKey = serverEnv().SUPABASE_SERVICE_ROLE_KEY;
-      const fnUrl = `${publicEnv.NEXT_PUBLIC_SUPABASE_URL}/functions/v1/bg-recon?format=json&account_id=${account.id}&skip_recompute=true`;
+    const fnUrl = `${publicEnv.NEXT_PUBLIC_SUPABASE_URL}/functions/v1/bg-recon?format=json&account_id=${account.id}&skip_recompute=true`;
 
+    try {
       for (const f of files) {
         const b = new Uint8Array(await f.arrayBuffer());
         const edgeFormData = new FormData();
@@ -238,121 +239,50 @@ export async function uploadStatement(
 
         if (!response.ok) {
           const text = await response.text().catch(() => "");
-          throw new Error(`Edge Function bg-recon returned HTTP ${response.status}: ${text}`);
+          return {
+            status: "error",
+            message: `Edge Function bg-recon returned HTTP ${response.status}: ${text}`,
+          };
         }
 
         const edgeData = await response.json();
         if (edgeData && typeof edgeData === "object" && "error" in edgeData && edgeData.error) {
-          throw new Error(`Edge Function bg-recon error: ${edgeData.error}`);
+          return {
+            status: "error",
+            message: `Edge Function bg-recon error: ${edgeData.error}`,
+          };
         }
 
         if (Array.isArray(edgeData?.warnings)) {
           warnings.push(...edgeData.warnings);
         }
 
-        const parsedSummary = edgeData?.files_processed || [];
+        const parsedSummary: Array<{
+          filename: string;
+          fileType: string;
+          rowsCount: number;
+          isDuplicate: boolean;
+        }> = edgeData?.files_processed || [];
+
         for (const item of parsedSummary) {
           if (item.isDuplicate) {
             duplicateFilesCount++;
           } else {
             newFilesCount++;
-            const parsed = detectAndParseBgFile(b, f.name);
-            if (parsed) {
-              newCachedFiles.push({ filename: f.name, bytes: b, parsed });
-            }
+            totalNewRows += item.rowsCount ?? 0;
+            if (item.fileType === "statement") hasStatement = true;
+            else if (item.fileType === "ach_detail") hasAch = true;
+            else if (item.fileType === "yappy") hasYappy = true;
           }
         }
       }
     } catch (edgeErr) {
-      console.warn("bg-recon Edge Function failed or limited, running local ingest fallback:", edgeErr);
-      duplicateFilesCount = 0;
-      newFilesCount = 0;
-      newCachedFiles.length = 0;
-      warnings.length = 0;
-
-      const adminSupabase = createSupabaseServiceClient();
-
-      for (const f of files) {
-        const bytes = new Uint8Array(await f.arrayBuffer());
-        const sha = createHash("sha256").update(bytes).digest("hex");
-
-        // 1. Check if file was already uploaded for this account
-        const { data: existingUpload } = await supabase
-          .from("recon_uploads")
-          .select("id, original_filename, rows_total")
-          .eq("account_id", account.id)
-          .eq("file_sha256", sha)
-          .maybeSingle();
-
-        if (existingUpload) {
-          duplicateFilesCount++;
-          continue;
-        }
-
-        // 2. Parse file with CCBG v2 sniffer
-        const parsed = detectAndParseBgFile(bytes, f.name);
-        if (!parsed) {
-          warnings.push(`File "${f.name}" was not recognized as a Banco General statement, ACH detail, or Yappy report.`);
-          continue;
-        }
-
-        newFilesCount++;
-        newCachedFiles.push({ filename: f.name, bytes, parsed });
-
-        // 3. Determine metadata & method
-        let uploadMethod: "statement_bg_excel" | "ach_detail_bg_excel" | "yappy_bg_excel" = "statement_bg_excel";
-        let startDate: string | null = null;
-        let endDate: string | null = null;
-        const rowsCount = parsed.rows.length;
-
-        if (parsed.fileType === "statement") {
-          uploadMethod = "statement_bg_excel";
-          startDate = parsed.startDate || null;
-          endDate = parsed.endDate || null;
-        } else if (parsed.fileType === "ach_detail") {
-          uploadMethod = "ach_detail_bg_excel";
-          startDate = parsed.effectiveDate || parsed.batchDate || null;
-          endDate = startDate;
-        } else if (parsed.fileType === "yappy") {
-          uploadMethod = "yappy_bg_excel";
-          if (parsed.rows.length > 0) {
-            const sortedDates = parsed.rows.map((r) => r.date).filter(Boolean).sort();
-            startDate = sortedDates[0] || null;
-            endDate = sortedDates[sortedDates.length - 1] || null;
-          }
-        }
-
-        // 4. Upload raw file to Supabase Storage bucket recon-statements
-        const ext = f.name.endsWith(".xls") ? "xls" : f.name.endsWith(".pdf") ? "pdf" : "xlsx";
-        const storagePath = `${account.id}/${sha}.${ext}`;
-        await adminSupabase.storage
-          .from("recon-statements")
-          .upload(storagePath, bytes, {
-            contentType: f.type || "application/octet-stream",
-            upsert: true,
-          })
-          .catch((err) => {
-            console.warn(`Storage upload failed for "${f.name}":`, err);
-          });
-
-        // 5. Register in recon_uploads table
-        await supabase.from("recon_uploads").insert({
-          account_id: account.id,
-          original_filename: f.name,
-          file_sha256: sha,
-          uploaded_by: session.userId,
-          storage_path: storagePath,
-          method: uploadMethod,
-          rows_total: rowsCount,
-          rows_new: rowsCount,
-          rows_duplicate: 0,
-          date_range_start: startDate,
-          date_range_end: endDate,
-          status: "committed",
-          parsed_payload: serializeBgParsedFile(parsed) as never,
-          parser_version: BG_PARSER_VERSION,
-        });
-      }
+      return {
+        status: "error",
+        message: `BG ingest Edge Function failed: ${
+          edgeErr instanceof Error ? edgeErr.message : String(edgeErr)
+        }`,
+      };
     }
 
     // If ALL files were duplicates, return immediately without corrupting metrics
@@ -393,7 +323,7 @@ export async function uploadStatement(
       };
     }
 
-    // 6. Execute account-wide recompute across all active files via Edge Function (with fallback)
+    // Execute account-wide recompute across all active files via Edge Function
     let snapshot: BgReconciliationSnapshot | null = null;
     try {
       const { data: edgeRecompute, error: recomputeErr } =
@@ -402,23 +332,22 @@ export async function uploadStatement(
         });
 
       if (recomputeErr || edgeRecompute?.error || !edgeRecompute?.snapshot) {
-        console.warn(
-          "Edge Function bg-recon-recompute failed, running direct fallback:",
-          recomputeErr || edgeRecompute?.error,
-        );
-        const recomputeResult = await recomputeBgAccount(supabase, account.id, {
-          cachedFiles: newCachedFiles,
-        });
-        snapshot = recomputeResult.snapshot;
-      } else {
-        snapshot = edgeRecompute.snapshot;
+        return {
+          status: "error",
+          message: `BG files uploaded, but bg-recon-recompute failed: ${
+            edgeRecompute?.error ||
+            (recomputeErr instanceof Error ? recomputeErr.message : String(recomputeErr ?? "missing snapshot"))
+          }`,
+        };
       }
+      snapshot = edgeRecompute.snapshot as BgReconciliationSnapshot;
     } catch (recomputeErr) {
-      console.warn("Edge Function bg-recon-recompute exception, running direct fallback:", recomputeErr);
-      const recomputeResult = await recomputeBgAccount(supabase, account.id, {
-        cachedFiles: newCachedFiles,
-      });
-      snapshot = recomputeResult.snapshot;
+      return {
+        status: "error",
+        message: `BG files uploaded, but bg-recon-recompute failed: ${
+          recomputeErr instanceof Error ? recomputeErr.message : String(recomputeErr)
+        }`,
+      };
     }
 
     revalidatePath("/recon/upload");
@@ -431,11 +360,6 @@ export async function uploadStatement(
     }: ${snapshot?.controls?.settledBatchesCount ?? 0} of ${
       snapshot?.controls?.totalBatchesCount ?? 0
     } ACH batches settled, ${snapshot?.controls?.settledYappyBatchesCount ?? 0} Yappy deposits reconciled.`;
-
-    const totalNewRows = newCachedFiles.reduce((s, f) => s + f.parsed.rows.length, 0);
-    const hasStatement = newCachedFiles.some((f) => f.parsed.fileType === "statement");
-    const hasAch = newCachedFiles.some((f) => f.parsed.fileType === "ach_detail");
-    const hasYappy = newCachedFiles.some((f) => f.parsed.fileType === "yappy");
 
     if (hasStatement || (!hasAch && !hasYappy)) {
       return {
@@ -497,6 +421,7 @@ export async function uploadStatement(
     };
   }
 
+  // ----- BAC rail -------------------------------------------------------
   interface BacEdgeResponse {
     ingestResult?: IngestResult;
     items?: unknown[];
@@ -504,10 +429,9 @@ export async function uploadStatement(
     error?: string;
   }
   let aggregatedResult: IngestResult | null = null;
+  let allFilesDuplicate = true;
 
   try {
-    const { publicEnv, serverEnv } = await import("@/lib/env");
-    const serviceKey = serverEnv().SUPABASE_SERVICE_ROLE_KEY;
     const fnUrl = `${publicEnv.NEXT_PUBLIC_SUPABASE_URL}/functions/v1/bac-recon?format=json&account_id=${account.id}&skip_recompute=true`;
 
     for (const f of files) {
@@ -531,23 +455,30 @@ export async function uploadStatement(
 
       if (!response.ok) {
         const text = await response.text().catch(() => "");
-        throw new Error(`Edge Function bac-recon returned HTTP ${response.status}: ${text}`);
+        return {
+          status: "error",
+          message: `Edge Function bac-recon returned HTTP ${response.status}: ${text}`,
+        };
       }
 
       const edgeData = (await response.json()) as BacEdgeResponse;
       if (edgeData && typeof edgeData === "object" && "error" in edgeData && edgeData.error) {
-        throw new Error(`Edge Function bac-recon error: ${edgeData.error}`);
+        return {
+          status: "error",
+          message: `Edge Function bac-recon error: ${edgeData.error}`,
+        };
       }
 
       const res = edgeData?.ingestResult;
       if (res) {
+        if (!res.fileWasDuplicate) allFilesDuplicate = false;
         if (!aggregatedResult) {
           aggregatedResult = { ...res };
         } else {
           aggregatedResult.rowsTotal += res.rowsTotal;
           aggregatedResult.rowsNew += res.rowsNew;
           aggregatedResult.rowsDuplicate += res.rowsDuplicate;
-          if (res.fileWasDuplicate) aggregatedResult.fileWasDuplicate = true;
+          aggregatedResult.fileWasDuplicate = allFilesDuplicate;
           aggregatedResult.warnings.push(...res.warnings);
           aggregatedResult.reversalsPaired += res.reversalsPaired;
           aggregatedResult.reversalsUnpaired = res.reversalsUnpaired;
@@ -556,45 +487,12 @@ export async function uploadStatement(
       }
     }
   } catch (edgeErr) {
-    console.warn("bac-recon Edge Function failed or limited, running local ingest fallback:", edgeErr);
-    aggregatedResult = null;
-    for (const f of files) {
-      const bytes = new Uint8Array(await f.arrayBuffer());
-      let workbook: XLSX.WorkBook;
-      try {
-        workbook = XLSX.read(bytes, { type: "array", cellDates: true });
-      } catch {
-        continue;
-      }
-      const sheetName = workbook.SheetNames[0];
-      const sheet = workbook.Sheets[sheetName];
-      if (!sheet) continue;
-      const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: false }) as unknown[][];
-      const parsed = parseBACSheet(matrix);
-
-      const res = await ingestBACFile({
-        supabase,
-        accountId: account.id,
-        fileBytes: bytes,
-        originalFilename: f.name,
-        uploadedBy: session.userId,
-        parseResult: parsed,
-        skipRecompute: true,
-      });
-
-      if (!aggregatedResult) {
-        aggregatedResult = { ...res };
-      } else {
-        aggregatedResult.rowsTotal += res.rowsTotal;
-        aggregatedResult.rowsNew += res.rowsNew;
-        aggregatedResult.rowsDuplicate += res.rowsDuplicate;
-        if (res.fileWasDuplicate) aggregatedResult.fileWasDuplicate = true;
-        aggregatedResult.warnings.push(...res.warnings);
-        aggregatedResult.reversalsPaired += res.reversalsPaired;
-        aggregatedResult.reversalsUnpaired = res.reversalsUnpaired;
-        aggregatedResult.prBatchesPending = res.prBatchesPending;
-      }
-    }
+    return {
+      status: "error",
+      message: `BAC ingest Edge Function failed: ${
+        edgeErr instanceof Error ? edgeErr.message : String(edgeErr)
+      }`,
+    };
   }
 
   const result: IngestResult = aggregatedResult || {
@@ -612,29 +510,36 @@ export async function uploadStatement(
     warnings: [],
   };
 
-  if (!result.fileWasDuplicate && result.rowsNew > 0) {
+  if (!result.fileWasDuplicate) {
     try {
       const { data: edgeRecompute, error: recomputeErr } =
         await supabase.functions.invoke("bac-recon-recompute", {
           body: { account_id: account.id },
         });
 
-      let recomputeStats = edgeRecompute?.stats;
+      const recomputeStats = edgeRecompute?.stats;
 
-      if (recomputeErr || !recomputeStats) {
-        console.warn("Edge Function bac-recon-recompute failed, running direct fallback:", recomputeErr);
-        const { recomputeAccount } = await import("@/lib/recon/bac/recompute");
-        recomputeStats = await recomputeAccount(supabase, account.id, session.userId);
+      if (recomputeErr || edgeRecompute?.error || !recomputeStats) {
+        return {
+          status: "error",
+          message: `Ingested ${result.rowsNew} rows, but bac-recon-recompute failed: ${
+            edgeRecompute?.error ||
+            (recomputeErr instanceof Error ? recomputeErr.message : String(recomputeErr ?? "missing stats"))
+          }`,
+        };
       }
 
-      if (recomputeStats) {
-        result.prsConfirmedThisRun = recomputeStats.prsConfirmed;
-        result.reversalsPaired = recomputeStats.reversalsPaired;
-        result.reversalsUnpaired = recomputeStats.reversalsUnpaired;
-        result.prBatchesPending = recomputeStats.prBatchesPending;
-      }
+      result.prsConfirmedThisRun = recomputeStats.prsConfirmed;
+      result.reversalsPaired = recomputeStats.reversalsPaired;
+      result.reversalsUnpaired = recomputeStats.reversalsUnpaired;
+      result.prBatchesPending = recomputeStats.prBatchesPending;
     } catch (e) {
-      console.error("Recompute post-ingest error:", e);
+      return {
+        status: "error",
+        message: `Ingested ${result.rowsNew} rows, but bac-recon-recompute failed: ${
+          e instanceof Error ? e.message : String(e)
+        }`,
+      };
     }
   }
 
@@ -661,13 +566,9 @@ export type DeleteUploadResult = {
 };
 
 /**
- * Wipe an upload's transactions + links, then run a full account recompute
- * so any PRs whose linked DA was just deleted (or that were auto-confirmed
- * because their batch was consumed by a DA batch in this file) settle
+ * Wipe an upload's transactions + links, then run an account recompute
+ * via Edge Function so any PRs whose linked DA was just deleted settle
  * back to the correct state.
- *
- * Use cases: a file was manipulated before upload, an ingest finished in a
- * bad state, or ops want to re-run with newer code.
  */
 export async function deleteUpload(uploadId: string): Promise<DeleteUploadResult> {
   await requirePermission("recon:write");
@@ -694,8 +595,6 @@ export async function deleteUpload(uploadId: string): Promise<DeleteUploadResult
   const PAGE = 1000;
 
   // 1. Collect every transaction id referencing this upload (paginated).
-  //    Must run for both BAC and BG accounts because recon_transactions.upload_id
-  //    uses ON DELETE RESTRICT (BG snapshot sync previously stamped latestUpload.id).
   const txnIds: string[] = [];
   let cursor = 0;
   while (cursor < 200_000) {
@@ -712,8 +611,7 @@ export async function deleteUpload(uploadId: string): Promise<DeleteUploadResult
     cursor += PAGE;
   }
 
-  // 2. Delete recon_links referencing any of these txn ids (chunked, both
-  //    sides — a link can have its PR or its DA in this upload).
+  // 2. Delete recon_links referencing any of these txn ids (chunked, both sides).
   let linksDeleted = 0;
   for (const side of ["pr_txn_id", "da_txn_id"] as const) {
     for (let i = 0; i < txnIds.length; i += ID_CHUNK) {
@@ -729,7 +627,6 @@ export async function deleteUpload(uploadId: string): Promise<DeleteUploadResult
   }
 
   // 3. Delete the transactions & any legacy ACH batch lines referencing this upload.
-  //    recon_manual_actions.txn_id cascades on delete (migration 20260503100000).
   const { error: txnErr } = await supabase
     .from("recon_transactions")
     .delete()
@@ -756,43 +653,19 @@ export async function deleteUpload(uploadId: string): Promise<DeleteUploadResult
     }
   }
 
-  // 5. Recompute the account from remaining uploads.
-  if (account?.rail === "bg") {
-    try {
-      const { data, error } = await supabase.functions.invoke("bg-recon-recompute", {
-        body: { account_id: accountId },
-      });
-      if (error || data?.error) {
-        throw error || new Error(String(data?.error));
-      }
-    } catch (err) {
-      console.warn(
-        "Edge Function bg-recon-recompute failed during deleteUpload, falling back to direct server recompute:",
-        err,
-      );
-      try {
-        await recomputeBgAccount(supabase, accountId);
-      } catch (fbErr) {
-        return {
-          status: "error",
-          message: `Deletion completed but BG recompute failed: ${
-            fbErr instanceof Error ? fbErr.message : String(fbErr)
-          }`,
-        };
-      }
-    }
-
-    revalidatePath("/recon/upload");
-    revalidatePath(`/recon/accounts/${accountId}`);
-    return { status: "ok", rowsDeleted: txnIds.length, linksDeleted };
-  }
-
+  // 5. Recompute the account from remaining uploads via Edge Function.
+  const fnName = account?.rail === "bg" ? "bg-recon-recompute" : "bac-recon-recompute";
   try {
-    const { data, error } = await supabase.functions.invoke("bac-recon-recompute", {
+    const { data, error } = await supabase.functions.invoke(fnName, {
       body: { account_id: accountId },
     });
     if (error || data?.error) {
-      await recomputeAccount(supabase, accountId);
+      return {
+        status: "error",
+        message: `Deletion completed but recompute failed: ${
+          data?.error || (error instanceof Error ? error.message : String(error))
+        }`,
+      };
     }
   } catch (err) {
     return {
