@@ -43,24 +43,8 @@ vi.mock("@/lib/auth/guard", () => ({
 const URL = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const KEY = process.env.SUPABASE_SERVICE_ROLE_KEY!;
 
-function createTestSupabaseClient() {
-  const client = createClient(URL, KEY);
-  // Route `supabase.functions.invoke("bg-recon-recompute")` to the real Edge Function module
-  vi.spyOn(client.functions, "invoke").mockImplementation(async (fnName, opts) => {
-    if (fnName === "bg-recon-recompute") {
-      const body = (opts?.body ?? {}) as { account_id?: string };
-      const res = await recomputeBgAccount(client, body.account_id!, {
-        storageClient: client,
-      });
-      return { data: res, error: null };
-    }
-    throw new Error(`Unexpected functions.invoke(${fnName}) in test`);
-  });
-  return client;
-}
-
 vi.mock("@/lib/supabase/server", () => ({
-  createSupabaseServerClient: vi.fn(() => createTestSupabaseClient()),
+  createSupabaseServerClient: vi.fn(() => createClient(URL, KEY)),
   createSupabaseServiceClient: vi.fn(() => createClient(URL, KEY)),
 }));
 
@@ -71,10 +55,32 @@ describe("uploadStatement duplicate detection", () => {
   const originalFetch = globalThis.fetch;
 
   beforeAll(() => {
-    // Route `/functions/v1/bg-recon` multipart uploads to the real BG parser + DB insert logic
+    // Route Edge Function HTTP calls directly to the real BG engine modules
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const urlStr = typeof input === "string" ? input : input instanceof globalThis.URL ? input.toString() : input.url;
-      if (urlStr.includes("/functions/v1/bg-recon")) {
+      const urlStr =
+        typeof input === "string"
+          ? input
+          : input instanceof globalThis.URL
+            ? input.toString()
+            : input.url;
+      const pathname = new globalThis.URL(urlStr).pathname;
+
+      if (pathname === "/functions/v1/bg-recon-recompute") {
+        const rawBody =
+          typeof init?.body === "string" ? init.body : "{}";
+        const body = JSON.parse(rawBody) as { account_id?: string };
+        const res = await recomputeBgAccount(supabase, body.account_id!, {
+          storageClient: supabase,
+        });
+        return new Response(
+          JSON.stringify(res, (_k, v) =>
+            typeof v === "bigint" ? v.toString() : v,
+          ),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (pathname === "/functions/v1/bg-recon") {
         const fd = init?.body as FormData;
         const accountId = String(fd.get("account_id"));
         const filesProcessed: Array<{
@@ -113,11 +119,21 @@ describe("uploadStatement duplicate detection", () => {
             }
 
             const storagePath = `${accountId}/${sha}.xlsx`;
-            await supabase.storage
+            const { error: uploadErr } = await supabase.storage
               .from("recon-statements")
-              .upload(storagePath, buf, { upsert: true });
+              .upload(storagePath, buf, {
+                upsert: true,
+                contentType:
+                  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              });
+            if (uploadErr) {
+              return new Response(
+                JSON.stringify({ error: `Storage upload failed: ${uploadErr.message}` }),
+                { status: 500, headers: { "Content-Type": "application/json" } },
+              );
+            }
 
-            await supabase.from("recon_uploads").insert({
+            const { error: insertErr } = await supabase.from("recon_uploads").insert({
               account_id: accountId,
               original_filename: val.name,
               file_sha256: sha,
@@ -138,6 +154,12 @@ describe("uploadStatement duplicate detection", () => {
               parsed_payload: serializeBgParsedFile(parsed),
               parser_version: BG_PARSER_VERSION,
             });
+            if (insertErr) {
+              return new Response(
+                JSON.stringify({ error: `DB insert failed: ${insertErr.message}` }),
+                { status: 500, headers: { "Content-Type": "application/json" } },
+              );
+            }
 
             filesProcessed.push({
               filename: val.name,
@@ -186,72 +208,107 @@ describe("uploadStatement duplicate detection", () => {
       .limit(1);
 
     const existingUpload = uploads?.[0];
-    let mockFile: File;
+    let mockFile: File | null = null;
     let hadExistingUpload = false;
+    let syntheticSha: string | null = null;
+    let syntheticStoragePath: string | null = null;
 
     if (existingUpload && existingUpload.storage_path) {
-      hadExistingUpload = true;
       const { data: blob, error: dlErr } = await supabase.storage
         .from("recon-statements")
         .download(existingUpload.storage_path);
 
-      expect(dlErr).toBeNull();
-      expect(blob).toBeDefined();
-      if (!blob) return;
+      if (!dlErr && blob) {
+        hadExistingUpload = true;
+        const fileBytes = await blob.arrayBuffer();
+        mockFile = new File([fileBytes], existingUpload.original_filename, {
+          type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        });
+      }
+    }
 
-      const fileBytes = await blob.arrayBuffer();
-      mockFile = new File([fileBytes], existingUpload.original_filename, {
-        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      });
-    } else {
-      // Ephemeral / fresh database scenario (e.g. CI): create a synthetic valid BG statement
+    if (!mockFile) {
+      // Ephemeral / fresh database scenario (e.g. CI) or local DB without storage blobs:
+      // create a synthetic valid BG statement matching BG statement header aliases.
       const wb = XLSX.utils.book_new();
       const ws = XLSX.utils.aoa_to_sheet([
         ["Numero de Cuenta: 03-43-01-106691-6"],
-        ["Cliente: CREDICLARO, S.A."],
-        [],
-        ["Fecha", "Referencia", "Descripcion", "Debitos", "Creditos", "Saldo"],
-        ["01/08/2026", "REF100", "TRANSF BANCARIA DE CLIENTE EJEMPLO", "", "100.00", "5000.00"],
+        ["Empresa: CREDICLARO, S.A."],
+        ["Movimientos desde 01-Ago-2026 hasta 01-Ago-2026"],
+        ["Fecha", "Transaccion", "Descripcion", "Debito", "Credito", "Saldo Total"],
+        ["01-Ago-2026", "REF100", "TRANSF BANCARIA DE CLIENTE EJEMPLO", "", "100.00", "5000.00"],
       ]);
       XLSX.utils.book_append_sheet(wb, ws, "CUENTA CORRIENTE");
       const fileBytes = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
+      const fileUint8 = new Uint8Array(fileBytes);
+      syntheticSha = createHash("sha256").update(fileUint8).digest("hex");
+      syntheticStoragePath = `${account.id}/${syntheticSha}.xlsx`;
       mockFile = new File([fileBytes], "MOVIMIENTOS-CUENTA-CORRIENTE-SYNTHETIC.xlsx", {
         type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       });
 
-      // Upload once so it exists in the system
-      const initialFormData = new FormData();
-      initialFormData.append("account_id", account.id);
-      initialFormData.append("file", mockFile);
-      const initialRes = await uploadStatement({ status: "idle" }, initialFormData);
-      expect(initialRes.status).toBe("success");
-      expect(initialRes.result?.fileWasDuplicate).toBe(false);
-    }
-
-    // 3. Construct FormData as if user selected this file again (duplicate upload)
-    const formData = new FormData();
-    formData.append("account_id", account.id);
-    formData.append("file", mockFile);
-
-    // 4. Call uploadStatement
-    const res = await uploadStatement({ status: "idle" }, formData);
-
-    expect(res.status).toBe("success");
-    expect(res.result?.fileWasDuplicate).toBe(true);
-    expect(res.result?.rowsNew).toBe(0);
-    expect(res.message).toContain("already uploaded");
-
-    // 5. Verify transaction counts for Sept 14-15 remain intact (if pre-seeded dataset exists)
-    if (hadExistingUpload) {
-      const { data: confirmed } = await supabase
-        .from("recon_transactions")
-        .select("id")
+      // Upload once so it exists in the system (ensure clean slate if a prior run aborted)
+      await supabase
+        .from("recon_uploads")
+        .delete()
         .eq("account_id", account.id)
-        .gte("posted_at", "2026-09-14")
-        .lte("posted_at", "2026-09-15")
-        .eq("state", "confirmed");
-
-      expect(confirmed?.length).toBe(67);
+        .eq("file_sha256", syntheticSha);
     }
-  });
+
+    try {
+      if (syntheticSha) {
+        const initialFormData = new FormData();
+        initialFormData.append("account_id", account.id);
+        initialFormData.append("file", mockFile);
+        const initialRes = await uploadStatement({ status: "idle" }, initialFormData);
+        expect(initialRes.status, initialRes.message).toBe("success");
+        expect(initialRes.result?.fileWasDuplicate).toBe(false);
+      }
+
+      // 3. Construct FormData as if user selected this file again (duplicate upload)
+      const formData = new FormData();
+      formData.append("account_id", account.id);
+      formData.append("file", mockFile);
+
+      // 4. Call uploadStatement
+      const res = await uploadStatement({ status: "idle" }, formData);
+
+      expect(res.status, res.message).toBe("success");
+      expect(res.result?.fileWasDuplicate).toBe(true);
+      expect(res.result?.rowsNew).toBe(0);
+      expect(res.message).toContain("already uploaded");
+
+      // 5. Verify transaction counts for Sept 14-15 remain intact (if pre-seeded dataset exists)
+      if (hadExistingUpload) {
+        const { data: confirmed } = await supabase
+          .from("recon_transactions")
+          .select("id")
+          .eq("account_id", account.id)
+          .gte("posted_at", "2026-09-14")
+          .lte("posted_at", "2026-09-15")
+          .eq("state", "confirmed");
+
+        expect(confirmed?.length).toBe(67);
+      }
+    } finally {
+      if (syntheticSha) {
+        await supabase
+          .from("recon_uploads")
+          .delete()
+          .eq("account_id", account.id)
+          .eq("file_sha256", syntheticSha);
+      }
+      if (syntheticStoragePath) {
+        await supabase.storage
+          .from("recon-statements")
+          .remove([syntheticStoragePath]);
+      }
+      if (syntheticSha && existingUpload) {
+        // Restore pre-existing local DB snapshots cleanly
+        await recomputeBgAccount(supabase, account.id, {
+          storageClient: supabase,
+        });
+      }
+    }
+  }, 30_000);
 });
