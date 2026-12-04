@@ -186,6 +186,14 @@ export function groupPRBatches(rows: PRRowForBatch[]): PRBatch[] {
  *
  * Returned batches are ordered by `(posted_at, startSequence)` ascending.
  */
+/**
+ * Maximum sequence-number jump allowed within a single same-day DA batch.
+ * Real BAC statements occasionally skip 1–3 sequence numbers inside the same
+ * clearing run (e.g. gap=2 on 2026-11-20 & 2026-09-07, gap=4 on 2026-08-13),
+ * whereas distinct DA batches on the same day are separated by >500.
+ */
+export const MAX_DA_BATCH_SEQ_GAP = 10;
+
 export function groupDABatches(rows: DARowForBatch[]): DABatch[] {
   const parsedRows: (DARowForBatch & { parsed: DAReferenceParts })[] = [];
   for (const r of rows) {
@@ -202,10 +210,14 @@ export function groupDABatches(rows: DARowForBatch[]): DABatch[] {
   let current: typeof parsedRows = [];
   for (const r of parsedRows) {
     const last = current[current.length - 1];
+    const seqDiff =
+      last !== undefined ? r.parsed.sequence - last.parsed.sequence : -1;
     const isContiguous =
       last !== undefined &&
+      last.posted_at === r.posted_at &&
       last.parsed.type === r.parsed.type &&
-      last.parsed.sequence + 1 === r.parsed.sequence;
+      seqDiff >= 0 &&
+      seqDiff <= MAX_DA_BATCH_SEQ_GAP;
     if (!isContiguous && current.length > 0) {
       batches.push(buildDABatch(current));
       current = [];
@@ -252,6 +264,24 @@ export interface LinkOptions {
   /** Used to widen `nameMatcher` via the operator-curated alias map. */
   normalize: (s: string) => string;
   extractPRPayer: (description: string) => string | null;
+  /**
+   * Optional maximum age (in working days, skipping Sat/Sun) between a PR
+   * batch's `posted_at` and a DA batch's `posted_at`. Prevents stale
+   * unconsumed PR batches from a week earlier from being stolen by a much
+   * later DA batch when recurring payers share the same amount.
+   */
+  maxPRBatchWorkingDays?: number;
+}
+
+function subtractWorkingDaysIso(isoDate: string, days: number): string {
+  const cursor = new Date(isoDate + "T00:00:00Z");
+  let remaining = days;
+  while (remaining > 0) {
+    cursor.setUTCDate(cursor.getUTCDate() - 1);
+    const dow = cursor.getUTCDay();
+    if (dow !== 0 && dow !== 6) remaining--;
+  }
+  return cursor.toISOString().slice(0, 10);
 }
 
 /**
@@ -365,7 +395,7 @@ function solveAssignment(
 
   let bestAssignment = new Map<string, string>();
   let bestScore = -1;
-  let bestUnassigned = M + 1;
+  let bestUnassigned = -1;
 
   for (let scenario = 0; scenario < totalScenarios; scenario++) {
     const assignment = new Map<string, string>();
@@ -394,11 +424,14 @@ function solveAssignment(
       usedPrIds,
       options,
     );
-    // Primary: max pairings. Secondary: minimum unassigned PR batches
-    // (assigning more PR batches today reduces carryover load).
+    // Primary: max pairings. Secondary: MAXIMUM unassigned PR batches
+    // (parsimony — never over-assign an extra pending PR batch to a DA
+    // batch that already reaches the same score without it, otherwise
+    // pending batches whose DAs arrive tomorrow steal pairings and cause
+    // false confirmations on today's/yesterday's true batch).
     if (
       score > bestScore ||
-      (score === bestScore && unassigned < bestUnassigned)
+      (score === bestScore && unassigned > bestUnassigned)
     ) {
       bestScore = score;
       bestUnassigned = unassigned;
@@ -409,12 +442,10 @@ function solveAssignment(
 }
 
 /**
- * Greedy fallback when brute force is too expensive. For each
- * (PR batch, DA batch) pair, compute how many of the DA batch's DAs
- * could pair against the PR batch's PRs alone. Sort pairs by descending
- * score. Walk: assign PR batch → DA batch IF the PR batch isn't already
- * assigned and the score is non-zero. This is suboptimal in
- * pathological cases but handles the common cases fine.
+ * Parsimonious greedy fallback when brute force exceeds ASSIGNMENT_ENUM_CAP.
+ * Iteratively picks the unassigned (PR batch, DA batch) pair that yields the
+ * largest STRICT marginal increase in total pairings, stopping as soon as no
+ * remaining PR batch improves any DA batch's pairings.
  */
 function solveAssignmentGreedy(
   prBatches: PRBatch[],
@@ -422,20 +453,52 @@ function solveAssignmentGreedy(
   usedPrIds: Set<string>,
   options: LinkOptions,
 ): Map<string, string> {
-  const scores: { prRef: string; daId: string; score: number }[] = [];
-  for (const p of prBatches) {
-    for (const d of daBatches) {
-      if (p.posted_at > d.posted_at) continue;
-      const scratch = new Set(usedPrIds);
-      const score = matchWithinGroup(d, [p], scratch, options).pairings.length;
-      if (score > 0) scores.push({ prRef: p.reference, daId: d.id, score });
-    }
-  }
-  scores.sort((a, b) => b.score - a.score);
   const out = new Map<string, string>();
-  for (const { prRef, daId } of scores) {
-    if (!out.has(prRef)) out.set(prRef, daId);
+  const assignedByDa = new Map<string, PRBatch[]>();
+  const currentScoreByDa = new Map<string, number>();
+  for (const d of daBatches) {
+    assignedByDa.set(d.id, []);
+    currentScoreByDa.set(d.id, 0);
   }
+
+  const remaining = new Set(prBatches.map((p) => p.reference));
+  const prByRef = new Map(prBatches.map((p) => [p.reference, p]));
+
+  while (remaining.size > 0) {
+    let bestPrRef: string | null = null;
+    let bestDaId: string | null = null;
+    let bestGain = 0;
+
+    for (const prRef of remaining) {
+      const p = prByRef.get(prRef)!;
+      for (const d of daBatches) {
+        if (p.posted_at > d.posted_at) continue;
+        const currentList = assignedByDa.get(d.id)!;
+        const baseScore = currentScoreByDa.get(d.id)!;
+        if (baseScore >= d.rows.length) continue;
+        const scratch = new Set(usedPrIds);
+        const newScore = matchWithinGroup(
+          d,
+          [...currentList, p],
+          scratch,
+          options,
+        ).pairings.length;
+        const gain = newScore - baseScore;
+        if (gain > bestGain) {
+          bestGain = gain;
+          bestPrRef = prRef;
+          bestDaId = d.id;
+        }
+      }
+    }
+
+    if (!bestPrRef || !bestDaId || bestGain <= 0) break;
+    out.set(bestPrRef, bestDaId);
+    assignedByDa.get(bestDaId)!.push(prByRef.get(bestPrRef)!);
+    currentScoreByDa.set(bestDaId, currentScoreByDa.get(bestDaId)! + bestGain);
+    remaining.delete(bestPrRef);
+  }
+
   return out;
 }
 
@@ -484,13 +547,21 @@ export function linkAllBatches(
       i++;
     }
 
+    const minPrDate =
+      options.maxPRBatchWorkingDays != null
+        ? subtractWorkingDaysIso(sameDate, options.maxPRBatchWorkingDays)
+        : null;
+
     const candidates = prBatches
       .filter(
-        (p) => !claimedRefs.has(p.reference) && p.posted_at <= sameDate,
+        (p) =>
+          !claimedRefs.has(p.reference) &&
+          p.posted_at <= sameDate &&
+          (minPrDate === null || p.posted_at >= minPrDate),
       )
       .sort((a, b) => {
         if (a.posted_at !== b.posted_at) {
-          return b.posted_at.localeCompare(a.posted_at);
+          return a.posted_at.localeCompare(b.posted_at);
         }
         return a.reference < b.reference ? -1 : 1;
       });

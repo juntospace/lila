@@ -22,11 +22,17 @@ const SAMPLE_INPUT = {
   loginUrl: "https://lila.somosjunto.com/login",
 };
 
-describe("operator welcome email notifications (Resend)", () => {
+describe("operator welcome email notifications (Supabase Edge Function -> Resend)", () => {
   const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
     vi.clearAllMocks();
+    serverEnvMock.mockReturnValue({
+      NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321",
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon",
+      SUPABASE_SERVICE_ROLE_KEY: "service_secret_123",
+      EMAIL_FROM: undefined,
+    });
   });
 
   afterEach(() => {
@@ -47,16 +53,16 @@ describe("operator welcome email notifications (Resend)", () => {
     expect(built.text).toContain(SAMPLE_INPUT.roleLabel);
   });
 
-  it("skips gracefully when RESEND_API_KEY is not configured", async () => {
-    serverEnvMock.mockReturnValue({
-      NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321",
-      NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon",
-      SUPABASE_SERVICE_ROLE_KEY: "service",
-      RESEND_API_KEY: undefined,
-      EMAIL_FROM: undefined,
-    });
-
-    const fetchSpy = vi.fn();
+  it("returns missing_api_key when Supabase Edge Function reports RESEND_API_KEY is missing", async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ delivered: false, skippedReason: "missing_api_key" }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      ),
+    );
     globalThis.fetch = fetchSpy as unknown as typeof fetch;
 
     const result = await sendOperatorWelcomeEmail(SAMPLE_INPUT);
@@ -65,20 +71,19 @@ describe("operator welcome email notifications (Resend)", () => {
       delivered: false,
       skippedReason: "missing_api_key",
     });
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledOnce();
   });
 
-  it("sends email via Resend REST API when RESEND_API_KEY is set", async () => {
+  it("sends email via the send-email Supabase Edge Function using service role auth", async () => {
     serverEnvMock.mockReturnValue({
-      NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321",
+      NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321/",
       NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon",
-      SUPABASE_SERVICE_ROLE_KEY: "service",
-      RESEND_API_KEY: "re_test_123",
+      SUPABASE_SERVICE_ROLE_KEY: "service_secret_123",
       EMAIL_FROM: "LILA <noreply@somosjunto.com>",
     });
 
     const fetchSpy = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ id: "email_123" }), {
+      new Response(JSON.stringify({ delivered: true, providerId: "email_123" }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       }),
@@ -90,10 +95,10 @@ describe("operator welcome email notifications (Resend)", () => {
     expect(result).toEqual({ delivered: true, providerId: "email_123" });
     expect(fetchSpy).toHaveBeenCalledOnce();
     const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe("https://api.resend.com/emails");
-    expect((init.headers as Record<string, string>).Authorization).toBe(
-      "Bearer re_test_123",
-    );
+    expect(url).toBe("http://127.0.0.1:54321/functions/v1/send-email");
+    const headers = init.headers as Record<string, string>;
+    expect(headers.Authorization).toBe("Bearer service_secret_123");
+    expect(headers.apikey).toBe("service_secret_123");
     const body = JSON.parse(String(init.body)) as {
       from: string;
       to: string[];
@@ -103,25 +108,35 @@ describe("operator welcome email notifications (Resend)", () => {
     expect(body.to).toEqual(["maria@somosjunto.com"]);
   });
 
-  it("returns structured failure without throwing on Resend HTTP error", async () => {
-    serverEnvMock.mockReturnValue({
-      NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321",
-      NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon",
-      SUPABASE_SERVICE_ROLE_KEY: "service",
-      RESEND_API_KEY: "re_test_123",
-      EMAIL_FROM: "LILA <noreply@somosjunto.com>",
-    });
-
+  it("returns structured failure without throwing on Edge Function HTTP error", async () => {
     globalThis.fetch = vi
       .fn()
       .mockResolvedValue(
-        new Response("Domain not verified", { status: 403 }),
+        new Response("Function not found", { status: 404 }),
       ) as unknown as typeof fetch;
 
     const result = await sendOperatorWelcomeEmail(SAMPLE_INPUT);
     expect(result.delivered).toBe(false);
     if (!result.delivered) {
-      expect(result.error).toContain("403");
+      expect(result.error).toContain("404");
     }
+  });
+
+  it("returns structured failure when Edge Function reports a Resend delivery error", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ delivered: false, error: "Resend HTTP 403: Domain not verified" }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      ),
+    ) as unknown as typeof fetch;
+
+    const result = await sendOperatorWelcomeEmail(SAMPLE_INPUT);
+    expect(result).toEqual({
+      delivered: false,
+      error: "Resend HTTP 403: Domain not verified",
+    });
   });
 });

@@ -528,6 +528,41 @@ export async function ingestSnapshot(
     }
   }
 
+  // 9. Prune redundant cumulative repayments from older snapshots of the same entity.
+  // Because Loandisk repayment exports are cumulative, keeping only the latest snapshot's
+  // rows per entity avoids ~12 MB/day of duplicate storage while RPCs automatically filter
+  // by `collection_date <= as_of_date` for any historical snapshot.
+  if (repaymentsPayload.length > 0 && snapshotId) {
+    try {
+      const { data: newerRep, error: newerErr } = await supabase
+        .from("portfolio_loan_repayments")
+        .select("id")
+        .eq("entity_id", entityId)
+        .gt("snapshot_date", snapshotDate)
+        .limit(1);
+
+      if (!newerErr && (!newerRep || newerRep.length === 0)) {
+        const { error: pruneErr } = await supabase
+          .from("portfolio_loan_repayments")
+          .delete()
+          .eq("entity_id", entityId)
+          .neq("snapshot_id", snapshotId)
+          .lt("snapshot_date", snapshotDate);
+
+        if (pruneErr) {
+          console.warn(
+            `[portfolio/ingest] Failed pruning older repayments for entity ${entityId}: ${pruneErr.message}`,
+          );
+        }
+      }
+    } catch (pruneEx) {
+      console.warn(
+        `[portfolio/ingest] Unexpected error pruning older repayments:`,
+        pruneEx,
+      );
+    }
+  }
+
   return {
     snapshotId,
     entityId,

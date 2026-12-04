@@ -125,19 +125,44 @@ describe("groupPRBatches", () => {
 // =============================================================
 
 describe("groupDABatches", () => {
-  it("opens a new batch on a sequence gap", () => {
+  it("opens a new batch on a large sequence gap (> MAX_DA_BATCH_SEQ_GAP)", () => {
     const rows = [
       da("d1", "7423344", 1000n, "X"),
       da("d2", "7423345", 2000n, "Y"),
       da("d3", "7423346", 3000n, "Z"),
-      // gap → new batch
-      da("d4", "7423350", 4000n, "A"),
-      da("d5", "7423351", 5000n, "B"),
+      // large gap (> 10) → new batch
+      da("d4", "7423900", 4000n, "A"),
+      da("d5", "7423901", 5000n, "B"),
     ];
     const batches = groupDABatches(rows);
     expect(batches).toHaveLength(2);
     expect(batches[0].id).toBe("4-23344-23346");
-    expect(batches[1].id).toBe("4-23350-23351");
+    expect(batches[1].id).toBe("4-23900-23901");
+  });
+
+  it("keeps small same-day sequence skips (gap 2..4) inside one DA batch", () => {
+    // Real BAC data (e.g. 2026-11-20 & 2026-08-13) skips 1–3 sequence numbers
+    // mid-batch when other customers share the global clearing counter.
+    const rows = [
+      da("d1", "7401695", 500n, "ALICE", "2026-11-20"),
+      da("d2", "7401697", 500n, "BOB", "2026-11-20"), // gap = 2
+      da("d3", "7401701", 500n, "CAROL", "2026-11-20"), // gap = 4
+    ];
+    const batches = groupDABatches(rows);
+    expect(batches).toHaveLength(1);
+    expect(batches[0].id).toBe("4-1695-1701");
+    expect(batches[0].rows).toHaveLength(3);
+  });
+
+  it("never merges adjacent DA sequences across different posted_at dates", () => {
+    const rows = [
+      da("d1", "7423344", 1000n, "ALICE", "2026-11-20"),
+      da("d2", "7423345", 1000n, "BOB", "2026-11-23"),
+    ];
+    const batches = groupDABatches(rows);
+    expect(batches).toHaveLength(2);
+    expect(batches[0].posted_at).toBe("2026-11-20");
+    expect(batches[1].posted_at).toBe("2026-11-23");
   });
 
   it("keeps a single contiguous run together when origin-bank prefix changes", () => {
@@ -574,5 +599,67 @@ describe("linkAllBatches", () => {
     expect(da2Link?.prBatchReferences).toEqual(["6246565"]);
     expect(da1Link?.unmatchedDaIds).toEqual([]);
     expect(da2Link?.unmatchedDaIds).toEqual([]);
+  });
+
+  it("parsimony (production Nov 25-27): does not over-assign a pending same-day PR batch onto a satisfied DA batch", () => {
+    // Nov 25 PR batch 6482502 has JAICKSON ($5), ALICE ($5), BOB ($5).
+    // Nov 26 PR batch 6483792 ALSO has JAICKSON ($5), ALICE ($5), CAROL ($10)
+    // — its DAs don't arrive until Nov 27!
+    // On Nov 26, DA batch 17439..17441 returns JAICKSON ($5) + ALICE ($5) + BOB ($5).
+    // 6482502 alone satisfies 3/3 DAs; 6483792 must NOT be over-assigned onto Nov 26's
+    // DA batch, so JAICKSON on Nov 25 is rejected (not falsely confirmed) and 6483792
+    // stays intact to match Nov 27's DA batch 49198..49200.
+    const prRows: PRRowForBatch[] = [
+      pr("p25_j", "6482502", 500n, "JAICKSON ALEXANDER", "2026-11-25"),
+      pr("p25_a", "6482502", 500n, "ALICE SMITH", "2026-11-25"),
+      pr("p25_b", "6482502", 500n, "BOB JONES", "2026-11-25"),
+      pr("p25_ok", "6482502", 1500n, "CONFIRMED PAYER", "2026-11-25"),
+      pr("p26_j", "6483792", 500n, "JAICKSON ALEXANDER", "2026-11-26"),
+      pr("p26_a", "6483792", 500n, "ALICE SMITH", "2026-11-26"),
+      pr("p26_c", "6483792", 1000n, "CAROL DIAZ", "2026-11-26"),
+    ];
+    const daRows: DARowForBatch[] = [
+      // Nov 26 morning DAs — response to Nov 25 6482502
+      da("d26_1", "7417439", 500n, "JAICKSON ALEXANDER", "2026-11-26"),
+      da("d26_2", "7417440", 500n, "ALICE SMITH", "2026-11-26"),
+      da("d26_3", "7417441", 500n, "BOB JONES", "2026-11-26"),
+      // Nov 27 morning DAs — response to Nov 26 6483792
+      da("d27_1", "7449198", 500n, "JAICKSON ALEXANDER", "2026-11-27"),
+      da("d27_2", "7449199", 500n, "ALICE SMITH", "2026-11-27"),
+      da("d27_3", "7449200", 1000n, "CAROL DIAZ", "2026-11-27"),
+    ];
+
+    const result = linkAllBatches(
+      groupPRBatches(prRows),
+      groupDABatches(daRows),
+      { ...opts, maxPRBatchWorkingDays: 3 },
+    );
+
+    expect(result.links).toHaveLength(2);
+    expect(result.links[0].prBatchReferences).toEqual(["6482502"]);
+    expect(result.links[0].confirmedPrIds).toEqual(["p25_ok"]);
+    expect(result.links[0].unmatchedDaIds).toEqual([]);
+    expect(result.links[1].prBatchReferences).toEqual(["6483792"]);
+    expect(result.links[1].confirmedPrIds).toEqual([]);
+    expect(result.links[1].unmatchedDaIds).toEqual([]);
+    expect(result.unconsumedPRBatchReferences).toEqual([]);
+  });
+
+  it("enforces maxPRBatchWorkingDays to prevent week-old PR batches from being stolen", () => {
+    const prRows: PRRowForBatch[] = [
+      pr("p20", "6477464", 500n, "MARIO ALBERTO MENDO", "2026-11-20"),
+    ];
+    const daRows: DARowForBatch[] = [
+      // 5 working days (7 calendar days) later — must NOT match 6477464
+      da("d27", "7449217", 500n, "MARIO ALBERTO MENDOZ", "2026-11-27"),
+    ];
+    const result = linkAllBatches(
+      groupPRBatches(prRows),
+      groupDABatches(daRows),
+      { ...opts, maxPRBatchWorkingDays: 3 },
+    );
+    expect(result.links[0].pairings).toEqual([]);
+    expect(result.links[0].unmatchedDaIds).toEqual(["d27"]);
+    expect(result.unconsumedPRBatchReferences).toEqual(["6477464"]);
   });
 });

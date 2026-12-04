@@ -1,7 +1,6 @@
 import { serverEnv } from "@/lib/env";
 
-const DEFAULT_EMAIL_FROM = "LILA · Junto <noreply@somosjunto.com>";
-const RESEND_ENDPOINT = "https://api.resend.com/emails";
+const SEND_EMAIL_FUNCTION_PATH = "/functions/v1/send-email";
 
 export type OperatorWelcomeEmailInput = {
   to: string;
@@ -119,11 +118,12 @@ export function buildOperatorWelcomeEmail(input: OperatorWelcomeEmailInput): {
 }
 
 /**
- * Sends a transactional notification email via Resend's REST API.
+ * Sends a transactional notification email via the `send-email` Supabase Edge Function
+ * (which holds `RESEND_API_KEY` and calls Resend's REST API).
  *
- * Resilient by design: if `RESEND_API_KEY` is not configured (e.g. local dev)
- * or Resend returns an error, it returns a structured failure without throwing
- * so user provisioning is never rolled back due to an email delivery issue.
+ * Resilient by design: if `RESEND_API_KEY` is not configured in Supabase secrets
+ * or the Edge Function / Resend returns an error, it returns a structured failure
+ * without throwing so user provisioning is never rolled back due to an email delivery issue.
  */
 export async function sendOperatorWelcomeEmail(
   input: OperatorWelcomeEmailInput,
@@ -131,46 +131,65 @@ export async function sendOperatorWelcomeEmail(
   const env = serverEnv();
   const { subject, html, text } = buildOperatorWelcomeEmail(input);
 
-  if (!env.RESEND_API_KEY) {
-    console.info(
-      `[email] RESEND_API_KEY no configurada — notificación de alta omitida para ${input.to} (login: ${input.loginUrl})`,
-    );
-    return { delivered: false, skippedReason: "missing_api_key" };
+  const baseUrl = env.NEXT_PUBLIC_SUPABASE_URL.replace(/\/+$/, "");
+  const endpoint = `${baseUrl}${SEND_EMAIL_FUNCTION_PATH}`;
+
+  const payload: Record<string, unknown> = {
+    to: [input.to],
+    subject,
+    html,
+    text,
+  };
+  if (env.EMAIL_FROM) {
+    payload.from = env.EMAIL_FROM;
   }
 
-  const from = env.EMAIL_FROM ?? DEFAULT_EMAIL_FROM;
-
   try {
-    const response = await fetch(RESEND_ENDPOINT, {
+    const response = await fetch(endpoint, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${env.RESEND_API_KEY}`,
+        Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+        apikey: env.SUPABASE_SERVICE_ROLE_KEY,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        from,
-        to: [input.to],
-        subject,
-        html,
-        text,
-      }),
+      body: JSON.stringify(payload),
     });
 
     if (!response.ok) {
       const errorText = await response.text().catch(() => "");
       console.error(
-        `[email] Resend returned ${response.status} for ${input.to}: ${errorText}`,
+        `[email] Supabase send-email returned ${response.status} for ${input.to}: ${errorText}`,
       );
       return {
         delivered: false,
-        error: `Resend HTTP ${response.status}${errorText ? `: ${errorText.slice(0, 180)}` : ""}`,
+        error: `Supabase send-email HTTP ${response.status}${errorText ? `: ${errorText.slice(0, 180)}` : ""}`,
       };
     }
 
-    const body = (await response.json().catch(() => ({}))) as { id?: string };
+    const body = (await response.json().catch(() => ({}))) as Partial<EmailSendResult> & {
+      delivered?: boolean;
+      providerId?: string;
+      skippedReason?: "missing_api_key";
+      error?: string;
+    };
+
+    if (body.delivered) {
+      return {
+        delivered: true,
+        providerId: body.providerId ?? "resend-ok",
+      };
+    }
+
+    if (body.skippedReason === "missing_api_key") {
+      console.info(
+        `[email] RESEND_API_KEY no configurada en Supabase — notificación de alta omitida para ${input.to} (login: ${input.loginUrl})`,
+      );
+      return { delivered: false, skippedReason: "missing_api_key" };
+    }
+
     return {
-      delivered: true,
-      providerId: body.id ?? "resend-ok",
+      delivered: false,
+      error: body.error ?? "Error desconocido al enviar correo desde Supabase",
     };
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown network error";

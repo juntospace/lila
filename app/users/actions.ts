@@ -359,7 +359,7 @@ export async function createOperatorAction(
       status: "success",
       message: `${full_name} fue agregado y ya puede iniciar sesión con Google.`,
       warning:
-        "No se envió el correo porque RESEND_API_KEY no está configurada en este entorno. Cuando esté configurada, usa 'Reenviar correo'.",
+        "No se envió el correo porque RESEND_API_KEY no está configurada en Supabase Edge Functions. Cuando esté configurada, usa 'Reenviar correo'.",
     };
   }
 
@@ -432,7 +432,7 @@ export async function resendWelcomeEmailAction(
     if (emailResult.skippedReason === "missing_api_key") {
       return {
         ok: false,
-        message: "RESEND_API_KEY no está configurada en este entorno.",
+        message: "RESEND_API_KEY no está configurada en Supabase Edge Functions.",
       };
     }
     return {

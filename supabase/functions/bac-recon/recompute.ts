@@ -242,6 +242,7 @@ export async function recomputeAccount(
       namesMatch(prName, daName) || aliasMatch(prName, daName, aliases),
     normalize: normalizeName,
     extractPRPayer: extractPRPayerName,
+    maxPRBatchWorkingDays: 3,
   });
 
   let reversalsPaired = 0;

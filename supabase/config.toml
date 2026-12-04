@@ -429,3 +429,9 @@ verify_jwt = false
 import_map = "./functions/bg-recon-recompute/deno.json"
 entrypoint = "./functions/bg-recon-recompute/index.ts"
 
+[functions.send-email]
+enabled = true
+verify_jwt = false
+import_map = "./functions/send-email/deno.json"
+entrypoint = "./functions/send-email/index.ts"
+
