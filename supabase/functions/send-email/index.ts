@@ -27,15 +27,43 @@ function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+function getAllowedSecretKeys(): string[] {
+  const keys: string[] = [];
+  const legacyServiceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim();
+  if (legacyServiceKey) keys.push(legacyServiceKey);
+
+  const secretKeysEnv = (Deno.env.get("SUPABASE_SECRET_KEYS") ?? "").trim();
+  if (secretKeysEnv) {
+    for (const part of secretKeysEnv.split(",")) {
+      const trimmed = part.trim();
+      if (trimmed) keys.push(trimmed);
+    }
+  }
+  return keys;
+}
+
 function isAuthorizedServiceRole(req: Request): boolean {
-  const serviceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim();
-  if (!serviceKey) return false;
+  const allowedKeys = getAllowedSecretKeys();
+  if (allowedKeys.length === 0) return false;
 
+  const candidates: string[] = [];
   const authHeader = req.headers.get("Authorization") ?? "";
-  const token = authHeader.replace(/^Bearer\s+/i, "").trim();
-  if (!token) return false;
+  const bearerToken = authHeader.replace(/^Bearer\s+/i, "").trim();
+  if (bearerToken) candidates.push(bearerToken);
 
-  return timingSafeEqual(token, serviceKey);
+  const apiKeyHeader = (req.headers.get("apikey") ?? "").trim();
+  if (apiKeyHeader && apiKeyHeader !== bearerToken) {
+    candidates.push(apiKeyHeader);
+  }
+
+  for (const candidate of candidates) {
+    for (const key of allowedKeys) {
+      if (timingSafeEqual(candidate, key)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 type SendEmailPayload = {
