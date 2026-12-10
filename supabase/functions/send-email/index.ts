@@ -27,6 +27,23 @@ function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+function extractStrings(value: unknown, out: string[]): void {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed) out.push(trimmed);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) extractStrings(item, out);
+    return;
+  }
+  if (value && typeof value === "object") {
+    for (const v of Object.values(value as Record<string, unknown>)) {
+      extractStrings(v, out);
+    }
+  }
+}
+
 function getAllowedSecretKeys(): string[] {
   const keys: string[] = [];
   const legacyServiceKey = (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim();
@@ -34,6 +51,13 @@ function getAllowedSecretKeys(): string[] {
 
   const secretKeysEnv = (Deno.env.get("SUPABASE_SECRET_KEYS") ?? "").trim();
   if (secretKeysEnv) {
+    if (secretKeysEnv.startsWith("{") || secretKeysEnv.startsWith("[")) {
+      try {
+        extractStrings(JSON.parse(secretKeysEnv), keys);
+      } catch {
+        // fall through to comma split
+      }
+    }
     for (const part of secretKeysEnv.split(",")) {
       const trimmed = part.trim();
       if (trimmed) keys.push(trimmed);
@@ -42,9 +66,8 @@ function getAllowedSecretKeys(): string[] {
   return keys;
 }
 
-function isAuthorizedServiceRole(req: Request): boolean {
+async function isAuthorizedServiceRole(req: Request): Promise<boolean> {
   const allowedKeys = getAllowedSecretKeys();
-  if (allowedKeys.length === 0) return false;
 
   const candidates: string[] = [];
   const authHeader = req.headers.get("Authorization") ?? "";
@@ -56,6 +79,9 @@ function isAuthorizedServiceRole(req: Request): boolean {
     candidates.push(apiKeyHeader);
   }
 
+  if (candidates.length === 0) return false;
+
+  // Fast path: direct match against injected env secret keys
   for (const candidate of candidates) {
     for (const key of allowedKeys) {
       if (timingSafeEqual(candidate, key)) {
@@ -63,6 +89,27 @@ function isAuthorizedServiceRole(req: Request): boolean {
       }
     }
   }
+
+  // Authoritative fallback: verify key against this project's GoTrue admin endpoint
+  // (only valid service_role / sb_secret_ keys for this project receive 200 OK).
+  const supabaseUrl = (Deno.env.get("SUPABASE_URL") ?? "").replace(/\/+$/, "");
+  if (!supabaseUrl) return false;
+
+  for (const candidate of candidates) {
+    try {
+      const res = await fetch(`${supabaseUrl}/auth/v1/admin/users?per_page=1`, {
+        method: "GET",
+        headers: {
+          apikey: candidate,
+          Authorization: `Bearer ${candidate}`,
+        },
+      });
+      if (res.ok) return true;
+    } catch {
+      // ignore network error and try next candidate
+    }
+  }
+
   return false;
 }
 
@@ -85,7 +132,7 @@ export default {
       return jsonResponse({ delivered: false, error: "Method not allowed" }, 405);
     }
 
-    if (!isAuthorizedServiceRole(req)) {
+    if (!(await isAuthorizedServiceRole(req))) {
       return jsonResponse(
         { delivered: false, error: "Unauthorized: service role key required" },
         401,
