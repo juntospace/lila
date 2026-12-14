@@ -87,26 +87,47 @@ function asDir(v: string | undefined): "asc" | "desc" {
 
 const SUPABASE_PAGE_LIMIT = 1000;
 const SUPABASE_PAGE_SAFETY_CAP = 200_000;
-
+const FETCH_CONCURRENCY = 4;
 
 // Walk a Supabase query in 1000-row pages until we've consumed it.
-// Use this for "give me ALL matching rows" cases (totals, exports) where a
-// single .select() would silently truncate at the per-request cap.
+// Runs subsequent pages in bounded parallel batches for lower latency.
 async function fetchAllPages<TRow>(
   buildQuery: (
     cursor: number,
     pageSize: number,
-  ) => PromiseLike<{ data: TRow[] | null; error: unknown }>,
+  ) => PromiseLike<{ data: TRow[] | null; error: unknown; count?: number | null }>,
 ): Promise<TRow[]> {
-  const all: TRow[] = [];
-  let cursor = 0;
+  const first = await buildQuery(0, SUPABASE_PAGE_LIMIT);
+  if (first.error) throw first.error;
+  const firstRows = first.data ?? [];
+  if (firstRows.length < SUPABASE_PAGE_LIMIT) {
+    return firstRows;
+  }
+
+  const all: TRow[] = [...firstRows];
+  let cursor = SUPABASE_PAGE_LIMIT;
   while (cursor < SUPABASE_PAGE_SAFETY_CAP) {
-    const { data, error } = await buildQuery(cursor, SUPABASE_PAGE_LIMIT);
-    if (error) throw error;
-    if (!data || data.length === 0) break;
-    all.push(...data);
-    if (data.length < SUPABASE_PAGE_LIMIT) break;
-    cursor += SUPABASE_PAGE_LIMIT;
+    const batchOffsets: number[] = [];
+    for (let i = 0; i < FETCH_CONCURRENCY && cursor < SUPABASE_PAGE_SAFETY_CAP; i++) {
+      batchOffsets.push(cursor);
+      cursor += SUPABASE_PAGE_LIMIT;
+    }
+
+    const results = await Promise.all(
+      batchOffsets.map((offset) => buildQuery(offset, SUPABASE_PAGE_LIMIT)),
+    );
+
+    let done = false;
+    for (const res of results) {
+      if (res.error) throw res.error;
+      const rows = res.data ?? [];
+      if (rows.length > 0) all.push(...rows);
+      if (rows.length < SUPABASE_PAGE_LIMIT) {
+        done = true;
+        break;
+      }
+    }
+    if (done) break;
   }
   return all;
 }
@@ -164,26 +185,6 @@ export default async function AccountDetailPage({
   const to = explicitTo ?? defaultRange?.to;
   const usingDefault = !explicitFrom && !explicitTo && !showAll;
 
-  // Aggregate totals are scoped to (account, kind, date) only — the state
-  // filter narrows the list table, never the cards. We walk the result in
-  // 1000-row pages because Supabase JS caps a single request at 1000 rows
-  // by default; without paging, accounts with > 1000 loan_inflow rows in
-  // the date window would produce undercounts.
-  const totalsRows = await fetchAllPages<{ state: string; credit_minor: string | number }>(
-    (cursor, pageSize) => {
-      let q = supabase
-        .from("recon_transactions")
-        .select("state, credit_minor")
-        .eq("account_id", accountId)
-        .eq("kind", "loan_inflow")
-        .order("id", { ascending: true })
-        .range(cursor, cursor + pageSize - 1);
-      if (from) q = q.gte("posted_at", from);
-      if (to) q = q.lte("posted_at", to);
-      return q;
-    },
-  );
-
   // Page query. We use { count: "exact" } so the footer can render the
   // total page count without a second roundtrip.
   let pageQuery = supabase
@@ -207,7 +208,67 @@ export default async function AccountDetailPage({
   const start = (page - 1) * perPage;
   pageQuery = pageQuery.range(start, start + perPage - 1);
 
-  const { data: rows, count } = await pageQuery;
+  // Run independent account-level queries in parallel to minimize round-trip latency.
+  type AccountSummaryRpc = {
+    totals_by_state?: Record<string, { count: number; minor: string }>;
+    pr_batches?: Array<{
+      ref: string;
+      total: number;
+      rejected: number;
+      confirmed: number;
+      pending: number;
+      pending_amount_minor: string;
+      earliest_posted_at: string | null;
+    }>;
+    consumed_batch_refs?: string[];
+  };
+
+  const [
+    { data: summaryRpcRaw, error: summaryRpcErr },
+    { data: rows, count },
+    unmatchedDAs,
+    { count: nullDaCount },
+  ] = await Promise.all([
+    (supabase as unknown as {
+      rpc: (
+        fn: string,
+        args: Record<string, unknown>,
+      ) => Promise<{ data: unknown; error: unknown }>;
+    }).rpc("get_recon_account_summary", {
+      p_account_id: accountId,
+      p_from: from ?? null,
+      p_to: to ?? null,
+    }),
+    pageQuery,
+    fetchAllPages<{
+      id: string;
+      posted_at: string;
+      debit_minor: string | number;
+      description: string | null;
+      payer_name_raw: string | null;
+      return_code: string | null;
+      rail_native_ref: string | null;
+    }>((cursor, pageSize) =>
+      supabase
+        .from("recon_transactions")
+        .select("id, posted_at, debit_minor, description, payer_name_raw, return_code, rail_native_ref")
+        .eq("account_id", accountId)
+        .eq("code", "DA")
+        .eq("state", "pending_pair")
+        .order("posted_at", { ascending: true })
+        .order("id", { ascending: true })
+        .range(cursor, cursor + pageSize - 1),
+    ),
+    supabase
+      .from("recon_transactions")
+      .select("id", { count: "exact", head: true })
+      .eq("account_id", accountId)
+      .eq("code", "DA")
+      .is("return_code", null),
+  ]);
+  if (summaryRpcErr) throw summaryRpcErr;
+  const summaryRpc = (summaryRpcRaw ?? {}) as AccountSummaryRpc;
+
   const credits = rows ?? [];
   const total = count ?? 0;
   const totalPages = Math.max(1, Math.ceil(total / perPage));
@@ -369,26 +430,8 @@ export default async function AccountDetailPage({
   };
   const candidateDAsByPrId = new Map<string, CandidateDARow[]>();
   const pendingPrs = credits.filter((r) => r.code === "PR" && r.state === "pending");
-  if (pendingPrs.length > 0) {
-    const unpairedDArows = await fetchAllPages<{
-      id: string;
-      posted_at: string;
-      debit_minor: string | number;
-      return_code: string | null;
-      payer_name_raw: string | null;
-      description: string | null;
-    }>((cursor, pageSize) =>
-      supabase
-        .from("recon_transactions")
-        .select("id, posted_at, debit_minor, return_code, payer_name_raw, description")
-        .eq("account_id", accountId)
-        .eq("code", "DA")
-        .eq("state", "pending_pair")
-        .order("posted_at", { ascending: true })
-        .order("id", { ascending: true })
-        .range(cursor, cursor + pageSize - 1),
-    );
-    const unpairedDAs: CandidateDARow[] = unpairedDArows.map((d) => ({
+  if (pendingPrs.length > 0 && unmatchedDAs.length > 0) {
+    const unpairedDAs: CandidateDARow[] = unmatchedDAs.map((d) => ({
       id: d.id as string,
       posted_at: d.posted_at as string,
       debit_minor: String(d.debit_minor),
@@ -414,11 +457,7 @@ export default async function AccountDetailPage({
   // for some PRs in that batch but not for this one (the funds stayed).
   // Used by the row detail panel to render the right confirmation reason
   // for confirmed PRs (batch-link vs manual).
-  const consumedBatchRefs = new Set<string>();
-  // PR-batch summary per Referencia: { rejected, confirmed, pending, total }
-  // plus pendingAmountMinor + earliestPostedAt for the pending-batches list.
-  // Used by both the row detail panel (sibling state breakdown) and the
-  // dedicated "Pending PR batches" card.
+  const consumedBatchRefs = new Set<string>(summaryRpc.consumed_batch_refs ?? []);
   type PrBatchSummary = {
     total: number;
     rejected: number;
@@ -428,64 +467,15 @@ export default async function AccountDetailPage({
     earliestPostedAt: string | null;
   };
   const prBatchSummary = new Map<string, PrBatchSummary>();
-  {
-    const accountPrRows = await fetchAllPages<{
-      id: string;
-      rail_native_ref: string | null;
-      state: string;
-      credit_minor: string | number;
-      posted_at: string;
-    }>((cursor, pageSize) =>
-      supabase
-        .from("recon_transactions")
-        .select("id, rail_native_ref, state, credit_minor, posted_at")
-        .eq("account_id", accountId)
-        .eq("code", "PR")
-        .order("id", { ascending: true })
-        .range(cursor, cursor + pageSize - 1),
-    );
-    const refByPrId = new Map<string, string | null>();
-    for (const r of accountPrRows) {
-      const ref = (r.rail_native_ref as string | null) ?? null;
-      refByPrId.set(r.id as string, ref);
-      if (ref) {
-        const s = prBatchSummary.get(ref) ?? {
-          total: 0,
-          rejected: 0,
-          confirmed: 0,
-          pending: 0,
-          pendingAmountMinor: 0n,
-          earliestPostedAt: null as string | null,
-        };
-        s.total++;
-        const state = r.state as string;
-        const postedAt = r.posted_at as string;
-        if (!s.earliestPostedAt || postedAt < s.earliestPostedAt) {
-          s.earliestPostedAt = postedAt;
-        }
-        if (state === "rejected") s.rejected++;
-        else if (state === "confirmed") s.confirmed++;
-        else if (state === "pending") {
-          s.pending++;
-          s.pendingAmountMinor += BigInt(String(r.credit_minor));
-        }
-        prBatchSummary.set(ref, s);
-      }
-    }
-    const accountPrIds = Array.from(refByPrId.keys());
-    const ID_CHUNK = 100;
-    for (let i = 0; i < accountPrIds.length; i += ID_CHUNK) {
-      const chunk = accountPrIds.slice(i, i + ID_CHUNK);
-      const { data: autoLinks } = await supabase
-        .from("recon_links")
-        .select("pr_txn_id")
-        .eq("match_strategy", "auto_batch_link")
-        .in("pr_txn_id", chunk);
-      for (const l of autoLinks ?? []) {
-        const ref = refByPrId.get(l.pr_txn_id as string);
-        if (ref) consumedBatchRefs.add(ref);
-      }
-    }
+  for (const b of summaryRpc.pr_batches ?? []) {
+    prBatchSummary.set(b.ref, {
+      total: b.total,
+      rejected: b.rejected,
+      confirmed: b.confirmed,
+      pending: b.pending,
+      pendingAmountMinor: BigInt(b.pending_amount_minor ?? "0"),
+      earliestPostedAt: b.earliest_posted_at ?? null,
+    });
   }
 
   // BG-rail: aggregate ACH Debit batches from recon_ach_batch_lines.
@@ -741,36 +731,9 @@ export default async function AccountDetailPage({
 
   // Surface a one-time hint if any rejected DAs in the system still have a
   // null return_code — the operator can backfill them via the button.
-  const { count: nullDaCount } = await supabase
-    .from("recon_transactions")
-    .select("id", { count: "exact", head: true })
-    .eq("account_id", accountId)
-    .eq("code", "DA")
-    .is("return_code", null);
   const showBackfillHint = (nullDaCount ?? 0) > 0;
 
-  // Unmatched reversals — DAs that auto-pairing left in 'pending_pair'.
-  // We surface them so ops can spot the pattern (truncated names, cents
-  // mismatches, etc.) and so manual reconciliation has a starting list.
-  const unmatchedDAs = await fetchAllPages<{
-    id: string;
-    posted_at: string;
-    debit_minor: string | number;
-    description: string | null;
-    payer_name_raw: string | null;
-    return_code: string | null;
-    rail_native_ref: string | null;
-  }>((cursor, pageSize) =>
-    supabase
-      .from("recon_transactions")
-      .select("id, posted_at, debit_minor, description, payer_name_raw, return_code, rail_native_ref")
-      .eq("account_id", accountId)
-      .eq("code", "DA")
-      .eq("state", "pending_pair")
-      .order("posted_at", { ascending: true })
-      .order("id", { ascending: true })
-      .range(cursor, cursor + pageSize - 1),
-  );
+  // Unmatched reversals — DAs that auto-pairing left in 'pending_pair' (fetched above).
   const unmatchedTotal = unmatchedDAs.reduce(
     (sum, d) => sum + BigInt(String(d.debit_minor)),
     0n,
@@ -953,21 +916,21 @@ export default async function AccountDetailPage({
     .eq("match_strategy", "manual")
     .eq("pr.account_id", accountId);
 
-  const totalsByState = totalsRows.reduce(
-    (acc, r) => {
-      const s = r.state as keyof typeof acc;
-      if (s in acc) {
-        acc[s].count++;
-        acc[s].minor += BigInt(String(r.credit_minor));
-      }
-      return acc;
+  const rpcTotals = summaryRpc.totals_by_state ?? {};
+  const totalsByState: Record<"pending" | "confirmed" | "rejected", { count: number; minor: bigint }> = {
+    pending: {
+      count: rpcTotals.pending?.count ?? 0,
+      minor: BigInt(rpcTotals.pending?.minor ?? "0"),
     },
-    {
-      pending: { count: 0, minor: 0n },
-      confirmed: { count: 0, minor: 0n },
-      rejected: { count: 0, minor: 0n },
-    } as Record<"pending" | "confirmed" | "rejected", { count: number; minor: bigint }>,
-  );
+    confirmed: {
+      count: rpcTotals.confirmed?.count ?? 0,
+      minor: BigInt(rpcTotals.confirmed?.minor ?? "0"),
+    },
+    rejected: {
+      count: rpcTotals.rejected?.count ?? 0,
+      minor: BigInt(rpcTotals.rejected?.minor ?? "0"),
+    },
+  };
 
   const baseQS = (overrides: Partial<SearchParams>): string => {
     const merged: SearchParams = {
