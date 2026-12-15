@@ -10,8 +10,19 @@ import {
  * a real Supabase project. Enabled via LILA_PREVIEW_MODE=1. Never enable
  * this in any deployed environment.
  */
-export function isPreviewMode() {
-  return process.env.LILA_PREVIEW_MODE === "1";
+export function isPreviewMode(): boolean {
+  if (process.env.LILA_PREVIEW_MODE !== "1") {
+    return false;
+  }
+  if (
+    process.env.NODE_ENV === "production" ||
+    process.env.VERCEL_ENV === "production"
+  ) {
+    throw new Error(
+      "Security violation: LILA_PREVIEW_MODE cannot be enabled in production.",
+    );
+  }
+  return true;
 }
 
 export const PREVIEW_PROFILE: UserProfileRow = {

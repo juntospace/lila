@@ -119,6 +119,9 @@ async function resolveLoginUrl(): Promise<string> {
   if (env.APP_BASE_URL) {
     return `${env.APP_BASE_URL.replace(/\/$/, "")}/login`;
   }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("APP_BASE_URL must be configured in production.");
+  }
   const h = await headers();
   const origin = h.get("origin");
   if (origin) {
@@ -178,10 +181,10 @@ export async function createOperatorAction(
   const full_name = `${first_name} ${last_name}`.trim();
   const adminDb = createSupabaseServiceClient();
 
-  // 1. Validate target role exists
+  // 1. Validate target role exists & enforce no-escalation unless caller has roles:manage
   const { data: roleRow, error: roleError } = await adminDb
     .from("roles")
-    .select("id, slug, label")
+    .select("id, slug, label, role_permissions(permission_key)")
     .eq("id", role_id)
     .maybeSingle();
 
@@ -193,11 +196,29 @@ export async function createOperatorAction(
     };
   }
 
+  if (!session.permissions.includes("roles:manage")) {
+    const targetPerms = (roleRow.role_permissions ?? []).map(
+      (rp: { permission_key: string }) => rp.permission_key,
+    );
+    const hasEscalation = targetPerms.some(
+      (perm) => !session.permissions.includes(perm as typeof session.permissions[number]),
+    );
+    if (hasEscalation) {
+      return {
+        status: "error",
+        message: "No tienes permiso para asignar un rol con más privilegios que los tuyos.",
+        fieldErrors: { role_id: "Rol fuera de tu alcance de permisos." },
+      };
+    }
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+
   // 2. Reject duplicate active/existing operator profiles
   const { data: existingProfile } = await adminDb
     .from("user_profiles")
     .select("id")
-    .ilike("email", email)
+    .eq("email", normalizedEmail)
     .maybeSingle();
 
   if (existingProfile) {
@@ -484,11 +505,31 @@ export async function updateOperatorRoleAction(
     return { ok: false, message: "El rol seleccionado no existe." };
   }
 
+  const targetPerms = (targetRole.role_permissions ?? []).map(
+    (rp: { permission_key: string }) => rp.permission_key,
+  );
+
+  // Enforce no-escalation unless caller holds roles:manage
+  if (!session.permissions.includes("roles:manage")) {
+    if (userId === session.userId) {
+      return {
+        ok: false,
+        message: "No puedes modificar tu propio rol sin permiso de gestión de roles.",
+      };
+    }
+    const hasEscalation = targetPerms.some(
+      (perm) => !session.permissions.includes(perm as typeof session.permissions[number]),
+    );
+    if (hasEscalation) {
+      return {
+        ok: false,
+        message: "No tienes permiso para asignar un rol con más privilegios que los tuyos.",
+      };
+    }
+  }
+
   // Prevent locking oneself out of user management
   if (userId === session.userId) {
-    const targetPerms = (targetRole.role_permissions ?? []).map(
-      (rp: { permission_key: string }) => rp.permission_key,
-    );
     if (!targetPerms.includes("users:manage")) {
       return {
         ok: false,
@@ -537,7 +578,7 @@ export async function updateOperatorRoleAction(
   await adminDb
     .from("operator_allowlist")
     .update({ role_id: targetRole.id, role: legacyRole })
-    .ilike("email", userProfile.email);
+    .eq("email", userProfile.email.trim().toLowerCase());
 
   await adminDb.from("audit_events").insert({
     actor_id: session.userId,

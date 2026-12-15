@@ -1,22 +1,18 @@
 import "@supabase/functions-js/edge-runtime.d.ts";
 
-import { requireAuth, getAdminClient } from "../_shared/auth.ts";
+import { getAuthErrorStatus, getCorsHeaders, requireAuth, getAdminClient } from "../_shared/auth.ts";
 import { recomputeBgAccount } from "../bg-recon/recompute.ts";
-
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-};
 
 export default {
   fetch: async (req: Request) => {
+    const corsHeaders = getCorsHeaders();
     if (req.method === "OPTIONS") {
       return new Response("ok", { headers: corsHeaders });
     }
 
     try {
-      // 1. Authenticate Request
-      await requireAuth(req);
+      // 1. Authenticate Request & Verify recon:write permission
+      await requireAuth(req, { requiredPermission: "recon:write" });
 
       // 2. Parse Body
       const body = await req.json().catch(() => ({}));
@@ -42,11 +38,7 @@ export default {
     } catch (err: any) {
       console.error("bg-recon-recompute error:", err);
       const message = err?.message || String(err);
-      const isAuthError =
-        message.toLowerCase().includes("auth") ||
-        message.toLowerCase().includes("token") ||
-        message.toLowerCase().includes("unauthorized");
-      const status = isAuthError ? 401 : 500;
+      const status = getAuthErrorStatus(err);
       return new Response(
         JSON.stringify({ error: message }),
         { status, headers: { ...corsHeaders, "Content-Type": "application/json" } },

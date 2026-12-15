@@ -3,15 +3,30 @@ import "@supabase/functions-js/edge-runtime.d.ts";
 const RESEND_ENDPOINT = "https://api.resend.com/emails";
 const DEFAULT_EMAIL_FROM = "LILA · Junto <noreply@somosjunto.com>";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-};
+const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+const MAX_RECIPIENTS = 10;
+const MAX_BODY_BYTES = 200_000;
+
+function hasCrlf(value: string): boolean {
+  return /[\r\n]/.test(value);
+}
+
+function getCorsHeaders(): Record<string, string> {
+  const allowedOrigin = (Deno.env.get("ALLOWED_ORIGIN") ?? "").trim();
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  };
+  if (allowedOrigin) {
+    headers["Access-Control-Allow-Origin"] = allowedOrigin;
+    headers["Vary"] = "Origin";
+  }
+  return headers;
+}
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
     status,
-    headers: { ...corsHeaders, "Content-Type": "application/json" },
+    headers: { ...getCorsHeaders(), "Content-Type": "application/json" },
   });
 }
 
@@ -104,6 +119,7 @@ async function isAuthorizedServiceRole(req: Request): Promise<boolean> {
           Authorization: `Bearer ${candidate}`,
         },
       });
+      await res.body?.cancel();
       if (res.ok) return true;
     } catch {
       // ignore network error and try next candidate
@@ -125,7 +141,7 @@ type SendEmailPayload = {
 export default {
   fetch: async (req: Request): Promise<Response> => {
     if (req.method === "OPTIONS") {
-      return new Response("ok", { headers: corsHeaders });
+      return new Response("ok", { headers: getCorsHeaders() });
     }
 
     if (req.method !== "POST") {
@@ -164,6 +180,34 @@ export default {
       );
     }
 
+    if (recipients.length > MAX_RECIPIENTS) {
+      return jsonResponse(
+        { delivered: false, error: `Too many recipients (max ${MAX_RECIPIENTS})` },
+        400,
+      );
+    }
+
+    if (recipients.some((r) => !EMAIL_RE.test(r) || hasCrlf(r))) {
+      return jsonResponse(
+        { delivered: false, error: "Invalid recipient email address" },
+        400,
+      );
+    }
+
+    if (hasCrlf(subject)) {
+      return jsonResponse(
+        { delivered: false, error: "Invalid characters in subject" },
+        400,
+      );
+    }
+
+    if (html.length > MAX_BODY_BYTES || (text && text.length > MAX_BODY_BYTES)) {
+      return jsonResponse(
+        { delivered: false, error: "Email body exceeds size limit" },
+        413,
+      );
+    }
+
     const resendApiKey = (Deno.env.get("RESEND_API_KEY") ?? "").trim();
     if (!resendApiKey) {
       console.info(
@@ -175,10 +219,18 @@ export default {
       });
     }
 
-    const from =
-      (typeof body.from === "string" && body.from.trim()) ||
-      (Deno.env.get("EMAIL_FROM") ?? "").trim() ||
-      DEFAULT_EMAIL_FROM;
+    const defaultFrom = (Deno.env.get("EMAIL_FROM") ?? "").trim() || DEFAULT_EMAIL_FROM;
+    const requestedFrom = typeof body.from === "string" ? body.from.trim() : "";
+    let from = defaultFrom;
+    if (requestedFrom) {
+      if (hasCrlf(requestedFrom) || !/@somosjunto\.com>?$/i.test(requestedFrom)) {
+        return jsonResponse(
+          { delivered: false, error: "Sender domain not allowed" },
+          400,
+        );
+      }
+      from = requestedFrom;
+    }
 
     const resendBody: Record<string, unknown> = {
       from,
@@ -188,7 +240,14 @@ export default {
     };
     if (text) resendBody.text = text;
     if (typeof body.replyTo === "string" && body.replyTo.trim()) {
-      resendBody.reply_to = body.replyTo.trim();
+      const replyTo = body.replyTo.trim();
+      if (hasCrlf(replyTo) || !EMAIL_RE.test(replyTo)) {
+        return jsonResponse(
+          { delivered: false, error: "Invalid replyTo email address" },
+          400,
+        );
+      }
+      resendBody.reply_to = replyTo;
     }
 
     try {

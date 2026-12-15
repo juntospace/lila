@@ -1,7 +1,7 @@
 import "@supabase/functions-js/edge-runtime.d.ts";
 import * as XLSX from "npm:xlsx@0.18.5";
 
-import { requireAuth, getAdminClient } from "../_shared/auth.ts";
+import { getAuthErrorStatus, getCorsHeaders, requireAuth, getAdminClient } from "../_shared/auth.ts";
 import { parseBACSheet } from "./parser.ts";
 import {
   computeFileSha256,
@@ -19,13 +19,13 @@ import {
 } from "./reconcile.ts";
 import { writeReport } from "./report.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-};
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_FILES = 20;
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
 export default {
   fetch: async (req: Request) => {
+    const corsHeaders = getCorsHeaders();
     if (req.method === "OPTIONS") {
       return new Response("ok", { headers: corsHeaders });
     }
@@ -33,8 +33,8 @@ export default {
     let storagePathToRollback: string | null = null;
 
     try {
-      // 1. Authenticate Request
-      const session = await requireAuth(req);
+      // 1. Authenticate Request & Verify recon:write permission
+      const session = await requireAuth(req, { requiredPermission: "recon:write" });
 
       const url = new URL(req.url);
       const formatParam = url.searchParams.get("format") || "xlsx";
@@ -44,11 +44,29 @@ export default {
 
       const formData = await req.formData();
       const files: { filename: string; content: Uint8Array; file: File }[] = [];
-      const accountId = (formData.get("account_id") as string) || accountIdParam || "";
+      const accountId = ((formData.get("account_id") as string) || accountIdParam || "").trim();
 
       for (const [_, value] of formData.entries()) {
         if (value instanceof File) {
+          if (files.length >= MAX_FILES) {
+            return new Response(
+              JSON.stringify({ error: `Too many files uploaded (max ${MAX_FILES})` }),
+              { status: 413, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+            );
+          }
+          if (value.size > MAX_FILE_BYTES) {
+            return new Response(
+              JSON.stringify({ error: `File "${value.name}" exceeds 10 MB limit` }),
+              { status: 413, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+            );
+          }
           const content = new Uint8Array(await value.arrayBuffer());
+          if (content.byteLength > MAX_FILE_BYTES) {
+            return new Response(
+              JSON.stringify({ error: `File "${value.name}" exceeds 10 MB limit` }),
+              { status: 413, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+            );
+          }
           files.push({
             filename: value.name,
             content,
@@ -66,7 +84,33 @@ export default {
 
       // Optimized path for JSON ingestion requests
       if (formatParam.toLowerCase() === "json") {
+        if (!UUID_RE.test(accountId)) {
+          return new Response(
+            JSON.stringify({ error: "Invalid or missing account_id UUID" }),
+            { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
         const adminSupabase = getAdminClient();
+        const { data: account, error: accError } = await adminSupabase
+          .from("bank_accounts")
+          .select("id, rail")
+          .eq("id", accountId)
+          .maybeSingle();
+
+        if (accError || !account) {
+          return new Response(
+            JSON.stringify({ error: `Bank account ${accountId} not found` }),
+            { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+        if (account.rail !== "bac") {
+          return new Response(
+            JSON.stringify({ error: `Bank account ${accountId} rail is "${account.rail}", expected "bac"` }),
+            { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+
         let aggregatedResult: IngestResult | null = null;
 
         for (const f of files) {
@@ -192,9 +236,10 @@ export default {
         await removeFromStorage(storagePathToRollback);
       }
 
+      const status = getAuthErrorStatus(err);
       return new Response(
-        JSON.stringify({ error: err.message || "Internal Server Error" }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        JSON.stringify({ error: err?.message || "Internal Server Error" }),
+        { status, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
   },

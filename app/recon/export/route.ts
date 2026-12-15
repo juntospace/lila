@@ -15,6 +15,10 @@ import { NextResponse } from "next/server";
 import * as XLSX from "xlsx";
 
 import { requirePermission } from "@/lib/auth/guard";
+import {
+  sanitizeFilenamePart,
+  sanitizeSpreadsheetCell,
+} from "@/lib/export-sanitize";
 import { extractPRPayerName, reasonForDvtoCode } from "@/lib/recon/bac";
 import { formatDate, formatMinorUSD } from "@/lib/recon/format";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -174,21 +178,22 @@ export async function GET(request: Request) {
       reasonDetail = "Awaiting batch link";
     }
     return {
-      Account: acc?.account_number ?? "",
-      Holder: acc?.holder_name ?? "",
+      Account: sanitizeSpreadsheetCell(acc?.account_number ?? ""),
+      Holder: sanitizeSpreadsheetCell(acc?.holder_name ?? ""),
       Date: formatDate(r.posted_at),
       Code: r.code,
-      Payer:
+      Payer: sanitizeSpreadsheetCell(
         (r.payer_name_raw as string | null) ??
-        extractPRPayerName(r.description ?? "") ??
-        "",
+          extractPRPayerName(r.description ?? "") ??
+          "",
+      ),
       Amount: formatMinorUSD(String(r.credit_minor)),
       Currency: r.currency,
       Status: r.state,
-      "DVTO code": reasonCode ?? "",
-      "Reason / detail": reasonDetail,
-      Reference: r.rail_native_ref ?? "",
-      Description: r.description ?? "",
+      "DVTO code": sanitizeSpreadsheetCell(reasonCode ?? ""),
+      "Reason / detail": sanitizeSpreadsheetCell(reasonDetail),
+      Reference: sanitizeSpreadsheetCell(r.rail_native_ref ?? ""),
+      Description: sanitizeSpreadsheetCell(r.description ?? ""),
     };
   });
 
@@ -231,7 +236,7 @@ export async function GET(request: Request) {
   }) as Buffer;
 
   const stamp = new Date().toISOString().slice(0, 10);
-  const stateLabel = stateFilter === "all" ? "all" : stateFilter;
+  const stateLabel = sanitizeFilenamePart(stateFilter === "all" ? "all" : stateFilter, "all");
   const accountLabel =
     accountFilter.length > 0 ? `-${accountFilter.length}accts` : "-allaccts";
   const filename = `loan-credits-${stateLabel}${accountLabel}-${stamp}.xlsx`;

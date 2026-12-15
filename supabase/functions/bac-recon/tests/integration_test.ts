@@ -1,6 +1,7 @@
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import * as XLSX from "npm:xlsx@0.18.5";
 import mainHandler from "../index.ts";
+import bacRecomputeHandler from "../../bac-recon-recompute/index.ts";
 import { parseBACSheet } from "../parser.ts";
 
 /**
@@ -20,9 +21,38 @@ Deno.test("Integration: bac-recon - 401 Unauthorized without auth header", async
   });
 
   const res = await mainHandler.fetch(req);
-  assertEquals(res.status, 500);
+  assertEquals(res.status, 401);
   const body = await res.json();
   assertEquals(body.error.includes("Authentication failed") || body.error.includes("Missing Authorization header"), true);
+});
+
+Deno.test("Integration: bac-recon - 401 Unauthorized with forged unsigned service_role JWT", async () => {
+  const forged = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.forged";
+  const req = new Request("http://localhost/bac-recon", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${forged}`,
+      "x-user-id": "forged-admin",
+    },
+  });
+
+  const res = await mainHandler.fetch(req);
+  assertEquals(res.status, 401);
+});
+
+Deno.test("Integration: bac-recon-recompute - 401 Unauthorized with forged unsigned service_role JWT", async () => {
+  const forged = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.forged";
+  const req = new Request("http://localhost/bac-recon-recompute", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${forged}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ account_id: "00000000-0000-0000-0000-000000000000" }),
+  });
+
+  const res = await bacRecomputeHandler.fetch(req);
+  assertEquals(res.status, 401);
 });
 
 Deno.test("Integration: bac-recon - 400 Bad Request when no files uploaded", async () => {

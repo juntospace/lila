@@ -122,12 +122,14 @@ export function parseCsv(content: string, delimiter = ","): Record<string, strin
 
   const headers = rows[0].map((h) => h.replace(/^"|"$/g, "").trim());
   const dataRows: Record<string, string>[] = new Array(rows.length - 1);
+  const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
   for (let r = 1; r < rows.length; r++) {
     const row = rows[r];
     const obj: Record<string, string> = {};
     for (let c = 0; c < headers.length; c++) {
       const header = headers[c];
+      if (!header || UNSAFE_KEYS.has(header)) continue;
       obj[header] = row[c] ?? "";
     }
     dataRows[r - 1] = obj;
@@ -153,13 +155,31 @@ export async function parsePortfolioZip(
 ): Promise<ParsedPortfolioZip> {
   const zip = await JSZip.loadAsync(input);
 
+  const MAX_ZIP_ENTRIES = 50;
+  const MAX_DECOMPRESSED_BYTES = 250 * 1024 * 1024; // 250 MB safety cap
+
   // Filter out directories and hidden/metadata files (e.g. macOS __MACOSX, .DS_Store)
-  const entries = Object.values(zip.files).filter((file) => {
+  const allFiles = Object.values(zip.files);
+  if (allFiles.length > MAX_ZIP_ENTRIES) {
+    throw new Error(`El archivo ZIP contiene demasiadas entradas (máximo ${MAX_ZIP_ENTRIES}).`);
+  }
+
+  const entries = allFiles.filter((file) => {
     if (file.dir) return false;
     const base = file.name.split("/").pop() || "";
     if (base.startsWith(".") || file.name.includes("__MACOSX")) return false;
     return true;
   });
+
+  let cumulativeBytes = 0;
+  async function readEntryBounded(entry: JSZip.JSZipObject): Promise<string> {
+    const buf = await entry.async("uint8array");
+    cumulativeBytes += buf.byteLength;
+    if (cumulativeBytes > MAX_DECOMPRESSED_BYTES) {
+      throw new Error("El tamaño descomprimido del archivo ZIP excede el límite permitido (250 MB).");
+    }
+    return new TextDecoder("utf-8").decode(buf);
+  }
 
   const loansEntry = entries.find((file) => {
     const lower = file.name.toLowerCase();
@@ -187,7 +207,7 @@ export async function parsePortfolioZip(
     return lower.endsWith(".csv") && lower.includes("borrowers");
   });
 
-  const loansText = await loansEntry.async("string");
+  const loansText = await readEntryBounded(loansEntry);
   const loansSha256 = createHash("sha256").update(loansText).digest("hex");
   const loansRaw = parseCsv(loansText);
 
@@ -196,14 +216,14 @@ export async function parsePortfolioZip(
   const hasRepaymentsFile = Boolean(repaymentsEntry);
 
   if (repaymentsEntry) {
-    const repaymentsText = await repaymentsEntry.async("string");
+    const repaymentsText = await readEntryBounded(repaymentsEntry);
     repaymentsSha256 = createHash("sha256").update(repaymentsText).digest("hex");
     repaymentsRaw = parseCsv(repaymentsText);
   }
 
   let borrowersRaw: Record<string, string>[] | undefined;
   if (borrowersEntry) {
-    const borrowersText = await borrowersEntry.async("string");
+    const borrowersText = await readEntryBounded(borrowersEntry);
     borrowersRaw = parseCsv(borrowersText);
   }
 

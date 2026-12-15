@@ -65,8 +65,8 @@ type UserRoleJoinRow = {
  * Resolves effective atomic permissions in real time from `user_roles -> role_permissions`.
  */
 export async function requireOperator(): Promise<OperatorSession> {
-  if (process.env.LILA_PREVIEW_MODE === "1") {
-    const { PREVIEW_SESSION } = await import("@/lib/preview");
+  const { isPreviewMode, PREVIEW_SESSION } = await import("@/lib/preview");
+  if (isPreviewMode()) {
     return PREVIEW_SESSION;
   }
 
@@ -93,7 +93,7 @@ export async function requireOperator(): Promise<OperatorSession> {
     const { data: allowEntry } = await adminDb
       .from("operator_allowlist")
       .select("role, role_id, first_name, last_name")
-      .ilike("email", user.email)
+      .eq("email", user.email.trim().toLowerCase())
       .maybeSingle();
 
     if (!allowEntry) {

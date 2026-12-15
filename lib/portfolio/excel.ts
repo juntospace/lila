@@ -2,6 +2,7 @@
 // Replicates exact openpyxl visual formatting from generar_acciones.py
 
 import ExcelJS from "exceljs";
+import { sanitizeSpreadsheetCell } from "@/lib/export-sanitize";
 
 import type { ActionPlanItem, ActionPlanSummary } from "./types";
 
@@ -102,16 +103,16 @@ export async function generateCollectionsWorkbook(
 
       const rowValues = [
         `P${it.prio}`,
-        it.loanno,
-        it.cliente,
-        it.cel,
-        it.seg,
+        sanitizeSpreadsheetCell(it.loanno),
+        sanitizeSpreadsheetCell(it.cliente),
+        sanitizeSpreadsheetCell(it.cel),
+        sanitizeSpreadsheetCell(it.seg),
         it.dpd,
-        it.tramo,
+        sanitizeSpreadsheetCell(it.tramo),
         it.saldo,
         it.cura,
-        it.ultpago,
-        it.motivo,
+        sanitizeSpreadsheetCell(it.ultpago),
+        sanitizeSpreadsheetCell(it.motivo),
       ];
 
       for (let c = 0; c < rowValues.length; c++) {

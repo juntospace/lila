@@ -24,15 +24,44 @@ function createBgStatementBuffer(): Uint8Array {
   return new Uint8Array(buf);
 }
 
-Deno.test("Integration: bg-recon - 500/401 without auth header", async () => {
+Deno.test("Integration: bg-recon - 401 Unauthorized without auth header", async () => {
   const req = new Request("http://localhost/bg-recon", {
     method: "POST",
   });
 
   const res = await bgHandler.fetch(req);
-  assertEquals(res.status, 500);
+  assertEquals(res.status, 401);
   const body = await res.json();
   assertEquals(body.error.includes("Authentication failed") || body.error.includes("Missing Authorization header"), true);
+});
+
+Deno.test("Integration: bg-recon - 401 Unauthorized with forged unsigned service_role JWT", async () => {
+  const forged = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.forged";
+  const req = new Request("http://localhost/bg-recon", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${forged}`,
+      "x-user-id": "forged-admin",
+    },
+  });
+
+  const res = await bgHandler.fetch(req);
+  assertEquals(res.status, 401);
+});
+
+Deno.test("Integration: bg-recon-recompute - 401 Unauthorized with forged unsigned service_role JWT", async () => {
+  const forged = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.forged";
+  const req = new Request("http://localhost/bg-recon-recompute", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${forged}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ account_id: "00000000-0000-0000-0000-000000000000" }),
+  });
+
+  const res = await bgRecomputeHandler.fetch(req);
+  assertEquals(res.status, 401);
 });
 
 Deno.test("Integration: bg-recon - 400 Bad Request when missing account_id", async () => {

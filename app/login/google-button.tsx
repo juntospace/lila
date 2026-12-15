@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/Button";
+import { sanitizeNextPath } from "@/lib/auth/redirect";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 
 export function GoogleSignInButton({ next }: { next?: string }) {
@@ -17,7 +18,7 @@ export function GoogleSignInButton({ next }: { next?: string }) {
       // (localhost, preview deployment, production), so OAuth always returns
       // to the same deployment that initiated it.
       const redirectTo = new URL("/auth/callback", window.location.origin);
-      if (next) redirectTo.searchParams.set("next", next);
+      if (next) redirectTo.searchParams.set("next", sanitizeNextPath(next, "/"));
 
       const { error: oauthError } = await supabase.auth.signInWithOAuth({
         provider: "google",

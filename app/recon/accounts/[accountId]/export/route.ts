@@ -6,6 +6,10 @@ import { NextResponse } from "next/server";
 import * as XLSX from "xlsx";
 
 import { requirePermission } from "@/lib/auth/guard";
+import {
+  sanitizeFilenamePart,
+  sanitizeSpreadsheetCell,
+} from "@/lib/export-sanitize";
 import { extractPRPayerName, reasonForDvtoCode } from "@/lib/recon/bac";
 import { formatDate, formatMinorUSD } from "@/lib/recon/format";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -162,17 +166,18 @@ export async function GET(
     return {
       Date: formatDate(r.posted_at as string),
       Code: r.code,
-      Payer:
+      Payer: sanitizeSpreadsheetCell(
         (r.payer_name_raw as string | null) ??
-        extractPRPayerName(r.description as string) ??
-        "",
+          extractPRPayerName(r.description as string) ??
+          "",
+      ),
       Amount: formatMinorUSD(String(r.credit_minor)),
       Currency: r.currency,
       Status: r.state,
-      "DVTO code": reasonCode ?? "",
-      "Reason / detail": reasonDetail,
-      Reference: (r.rail_native_ref as string) ?? "",
-      Description: (r.description as string) ?? "",
+      "DVTO code": sanitizeSpreadsheetCell(reasonCode ?? ""),
+      "Reason / detail": sanitizeSpreadsheetCell(reasonDetail),
+      Reference: sanitizeSpreadsheetCell((r.rail_native_ref as string) ?? ""),
+      Description: sanitizeSpreadsheetCell((r.description as string) ?? ""),
     };
   });
 
@@ -209,7 +214,9 @@ export async function GET(
   const buffer = XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }) as Buffer;
 
   const stamp = new Date().toISOString().slice(0, 10);
-  const filename = `loan-credits-${account.rail}-${account.account_number}-${stamp}.xlsx`;
+  const safeRail = sanitizeFilenamePart(String(account.rail ?? ""), "rail");
+  const safeAccountNumber = sanitizeFilenamePart(account.account_number, "account");
+  const filename = `loan-credits-${safeRail}-${safeAccountNumber}-${stamp}.xlsx`;
 
   return new NextResponse(new Uint8Array(buffer), {
     status: 200,

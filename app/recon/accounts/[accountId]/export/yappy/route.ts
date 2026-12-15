@@ -2,6 +2,10 @@ import { NextResponse } from "next/server";
 import * as XLSX from "xlsx";
 
 import { requirePermission } from "@/lib/auth/guard";
+import {
+  sanitizeFilenamePart,
+  sanitizeSpreadsheetCell,
+} from "@/lib/export-sanitize";
 import { toSpanishYappyStatus } from "@/lib/recon/bg/formatters";
 import type { BgYappyStatus } from "@/lib/recon/bg/types";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
@@ -14,9 +18,13 @@ export async function GET(
   const { accountId } = await params;
   const url = new URL(request.url);
 
-  const from = url.searchParams.get("from");
-  const to = url.searchParams.get("to");
-  const date = url.searchParams.get("date");
+  const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+  const rawFrom = url.searchParams.get("from");
+  const rawTo = url.searchParams.get("to");
+  const rawDate = url.searchParams.get("date");
+  const validFrom = rawFrom && DATE_RE.test(rawFrom) ? rawFrom : null;
+  const validTo = rawTo && DATE_RE.test(rawTo) ? rawTo : null;
+  const validDate = rawDate && DATE_RE.test(rawDate) ? rawDate : null;
   const YAPPY_STATUSES = ["received", "pending", "in_transit", "anomaly", "other"] as const;
   type YappyStatusFilter = (typeof YAPPY_STATUSES)[number];
 
@@ -68,11 +76,11 @@ export async function GET(
       .order("line_uid", { ascending: false })
       .range(cursor, cursor + PAGE - 1);
 
-    if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      q = q.eq("posted_date", date);
+    if (validDate) {
+      q = q.eq("posted_date", validDate);
     } else {
-      if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) q = q.gte("posted_date", from);
-      if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) q = q.lte("posted_date", to);
+      if (validFrom) q = q.gte("posted_date", validFrom);
+      if (validTo) q = q.lte("posted_date", validTo);
     }
 
     if (statusFilter !== "all") {
@@ -95,15 +103,15 @@ export async function GET(
     return {
       Fecha: r.posted_date,
       Hora: r.posted_time || "",
-      Referencia: r.reference,
-      Cliente: r.client_name || "",
-      Celular: r.phone_number || "",
-      Comentario: r.comment || "",
+      Referencia: sanitizeSpreadsheetCell(r.reference),
+      Cliente: sanitizeSpreadsheetCell(r.client_name || ""),
+      Celular: sanitizeSpreadsheetCell(r.phone_number || ""),
+      Comentario: sanitizeSpreadsheetCell(r.comment || ""),
       Monto: amountNum,
-      "Estado Banco": r.bank_status,
+      "Estado Banco": sanitizeSpreadsheetCell(r.bank_status),
       Conciliación: toSpanishYappyStatus(r.status as BgYappyStatus),
       "Fecha Liquidación": r.settlement_date || "",
-      "Lote / Batch": r.settlement_batch_uid || "",
+      "Lote / Batch": sanitizeSpreadsheetCell(r.settlement_batch_uid || ""),
     };
   });
 
@@ -142,8 +150,11 @@ export async function GET(
 
   const buffer = XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }) as Buffer;
 
-  const stamp = date || (from ? `${from}_a_${to || "hoy"}` : new Date().toISOString().slice(0, 10));
-  const filename = `yappy-transacciones-${account.account_number}-${stamp}.xlsx`;
+  const stamp =
+    validDate ||
+    (validFrom ? `${validFrom}_a_${validTo || "hoy"}` : new Date().toISOString().slice(0, 10));
+  const safeAccountNumber = sanitizeFilenamePart(account.account_number, "account");
+  const filename = `yappy-transacciones-${safeAccountNumber}-${stamp}.xlsx`;
 
   return new NextResponse(new Uint8Array(buffer), {
     status: 200,

@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
 
 import { publicEnv } from "@/lib/env";
+import { isPreviewMode } from "@/lib/preview";
 import type { Database } from "@/lib/supabase/types";
 
 const PUBLIC_PREFIXES = ["/login", "/auth"];
@@ -17,9 +18,9 @@ function isProtected(pathname: string) {
 export async function updateSession(request: NextRequest) {
   let response = NextResponse.next({ request });
 
-  if (process.env.LILA_PREVIEW_MODE === "1") {
-    // Bypass auth entirely in preview mode so /, /profile render without
-    // a real Supabase project. Login page is also reachable directly.
+  if (isPreviewMode()) {
+    // Bypass auth entirely in local preview mode so /, /profile render without
+    // a real Supabase project. Fails closed in production via isPreviewMode().
     return response;
   }
 
