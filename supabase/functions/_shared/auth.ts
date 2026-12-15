@@ -109,9 +109,12 @@ async function isVerifiedServiceSecret(token: string, supabaseUrl: string): Prom
     }
   }
 
-  // Fallback for new Supabase sb_secret_ keys not yet in SUPABASE_SECRET_KEYS:
-  // verify authoritatively against this project's GoTrue admin endpoint.
-  if (token.startsWith("sb_secret_") && supabaseUrl) {
+  // Authoritative fallback: verify any candidate secret (sb_secret_ or legacy
+  // service_role JWT that differs from the injected env var) against this
+  // project's GoTrue admin endpoint. Only cryptographically valid admin keys
+  // for this project receive 200 OK; forged/unsigned tokens and user/anon JWTs
+  // are rejected with 401/403.
+  if (supabaseUrl) {
     try {
       const res = await fetch(`${supabaseUrl.replace(/\/+$/, "")}/auth/v1/admin/users?per_page=1`, {
         method: "GET",
