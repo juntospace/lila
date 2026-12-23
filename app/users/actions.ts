@@ -119,18 +119,23 @@ async function resolveLoginUrl(): Promise<string> {
   if (env.APP_BASE_URL) {
     return `${env.APP_BASE_URL.replace(/\/$/, "")}/login`;
   }
-  if (process.env.NODE_ENV === "production") {
-    throw new Error("APP_BASE_URL must be configured in production.");
-  }
   const h = await headers();
   const origin = h.get("origin");
   if (origin) {
     return `${origin.replace(/\/$/, "")}/login`;
   }
   const host = h.get("x-forwarded-host") ?? h.get("host");
-  const proto = h.get("x-forwarded-proto") ?? "http";
+  const proto =
+    h.get("x-forwarded-proto") ??
+    (process.env.NODE_ENV === "production" ? "https" : "http");
   if (host) {
     return `${proto}://${host}/login`;
+  }
+  const vercelUrl =
+    process.env.VERCEL_PROJECT_PRODUCTION_URL ?? process.env.VERCEL_URL;
+  if (vercelUrl) {
+    const clean = vercelUrl.replace(/^https?:\/\//, "").replace(/\/$/, "");
+    return `https://${clean}/login`;
   }
   return "http://localhost:3000/login";
 }
@@ -407,68 +412,79 @@ export async function resendWelcomeEmailAction(
     return { ok: true, message: "Modo vista previa — reenvío simulado." };
   }
 
-  const adminDb = createSupabaseServiceClient();
-  const { data: userRow } = await adminDb
-    .from("user_profiles")
-    .select("id, email, first_name, last_name, full_name, status")
-    .eq("id", userId)
-    .maybeSingle();
+  try {
+    const adminDb = createSupabaseServiceClient();
+    const { data: userRow } = await adminDb
+      .from("user_profiles")
+      .select("id, email, first_name, last_name, full_name, status")
+      .eq("id", userId)
+      .maybeSingle();
 
-  if (!userRow) {
-    return { ok: false, message: "Usuario no encontrado." };
-  }
+    if (!userRow) {
+      return { ok: false, message: "Usuario no encontrado." };
+    }
 
-  if (userRow.status === "disabled") {
-    return {
-      ok: false,
-      message: "Activa el usuario antes de reenviar la notificación de acceso.",
-    };
-  }
-
-  const { data: roleJoin } = await adminDb
-    .from("user_roles")
-    .select("roles(label)")
-    .eq("user_id", userId)
-    .limit(1);
-
-  const firstRole = (
-    roleJoin?.[0] as unknown as { roles?: { label?: string } | null } | undefined
-  )?.roles;
-  const roleLabel = firstRole?.label ?? "Operador";
-
-  const loginUrl = await resolveLoginUrl();
-  const inviterName =
-    session.profile.full_name?.trim() || session.email.split("@")[0];
-
-  const emailResult = await sendOperatorWelcomeEmail({
-    to: userRow.email,
-    firstName: userRow.first_name ?? userRow.full_name ?? userRow.email.split("@")[0],
-    lastName: userRow.last_name ?? "",
-    roleLabel,
-    invitedByName: inviterName,
-    loginUrl,
-  });
-
-  if (!emailResult.delivered) {
-    if (emailResult.skippedReason === "missing_api_key") {
+    if (userRow.status === "disabled") {
       return {
         ok: false,
-        message: "RESEND_API_KEY no está configurada en Supabase Edge Functions.",
+        message: "Activa el usuario antes de reenviar la notificación de acceso.",
       };
     }
+
+    const { data: roleJoin } = await adminDb
+      .from("user_roles")
+      .select("roles(label)")
+      .eq("user_id", userId)
+      .limit(1);
+
+    const firstRole = (
+      roleJoin?.[0] as unknown as { roles?: { label?: string } | null } | undefined
+    )?.roles;
+    const roleLabel = firstRole?.label ?? "Operador";
+
+    const loginUrl = await resolveLoginUrl();
+    const inviterName =
+      session.profile.full_name?.trim() || session.email.split("@")[0];
+
+    const emailResult = await sendOperatorWelcomeEmail({
+      to: userRow.email,
+      firstName:
+        userRow.first_name ?? userRow.full_name ?? userRow.email.split("@")[0],
+      lastName: userRow.last_name ?? "",
+      roleLabel,
+      invitedByName: inviterName,
+      loginUrl,
+    });
+
+    if (!emailResult.delivered) {
+      if (emailResult.skippedReason === "missing_api_key") {
+        return {
+          ok: false,
+          message:
+            "RESEND_API_KEY no está configurada en Supabase Edge Functions.",
+        };
+      }
+      return {
+        ok: false,
+        message: `Error al enviar el correo: ${emailResult.error ?? "error desconocido"}`,
+      };
+    }
+
+    await adminDb
+      .from("user_profiles")
+      .update({ welcome_email_sent_at: new Date().toISOString() })
+      .eq("id", userId);
+
+    revalidatePath("/users");
+    return { ok: true, message: `Notificación reenviada a ${userRow.email}.` };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Error inesperado";
+    console.error("[users] resendWelcomeEmailAction failed:", err);
     return {
       ok: false,
-      message: `Error al enviar el correo: ${emailResult.error ?? "error desconocido"}`,
+      message: `No se pudo reenviar el correo: ${message}`,
     };
   }
-
-  await adminDb
-    .from("user_profiles")
-    .update({ welcome_email_sent_at: new Date().toISOString() })
-    .eq("id", userId);
-
-  revalidatePath("/users");
-  return { ok: true, message: `Notificación reenviada a ${userRow.email}.` };
 }
 
 /**
