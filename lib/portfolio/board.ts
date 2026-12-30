@@ -78,7 +78,10 @@ export interface BoardDataset {
   snapshots: Record<string, string>; // date -> string of bucket digits per loan pos
   warnings?: string[];
   batch?: PortfolioIngestBatch | null;
+  cacheVersion?: number;
 }
+
+const BOARD_CACHE_VERSION = 7;
 
 export interface BoardLoanInput {
   source_loan_id: string;
@@ -665,17 +668,17 @@ export async function loadBoardDataset(
   const currentSnap = latestSnapshots[0];
   const asof = currentSnap.snapshot_date as string;
 
-  // Fast path: if snapshot has precomputed dataset cached (with v6 provM structure and principalBalances), return it directly (< 50ms)
+  // Fast path: if snapshot has precomputed dataset cached (v6+ provM and v7 balance base), return it directly (< 50ms)
+  const cached = currentSnap.cached_dataset as unknown as BoardDataset | null;
   if (
-    currentSnap.cached_dataset &&
-    typeof currentSnap.cached_dataset === "object" &&
-    Array.isArray(
-      (currentSnap.cached_dataset as unknown as BoardDataset).loanIds,
-    ) &&
-    (currentSnap.cached_dataset as unknown as BoardDataset).provM !== undefined &&
-    (currentSnap.cached_dataset as unknown as BoardDataset).principalBalances !== undefined
+    cached &&
+    typeof cached === "object" &&
+    Array.isArray(cached.loanIds) &&
+    cached.provM !== undefined &&
+    (cached.principalBalances !== undefined ||
+      cached.cacheVersion === BOARD_CACHE_VERSION)
   ) {
-    return currentSnap.cached_dataset as unknown as BoardDataset;
+    return cached;
   }
 
   const asofDateObj = new Date(asof + "T00:00:00Z");
@@ -1018,14 +1021,22 @@ export async function loadBoardDataset(
   }
 
   // Persist computed dataset to cache for subsequent instant loads (< 50ms)
+  const cachedPayload: BoardDataset = {
+    ...dataset,
+    cacheVersion: BOARD_CACHE_VERSION,
+  };
   await supabase
     .from("portfolio_snapshots")
-    .update({ cached_dataset: dataset })
+    .update({ cached_dataset: cachedPayload })
     .eq("id", currentSnap.id)
     .then(
-      () => {},
+      (res) => {
+        if (res.error) {
+          console.error("Failed to persist cached_dataset:", res.error.message);
+        }
+      },
       (err) => console.error("Failed to persist cached_dataset:", err),
     );
 
-  return dataset;
+  return cachedPayload;
 }
