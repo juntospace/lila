@@ -686,7 +686,7 @@ export async function loadBoardDataset(
   dailyStartDateObj.setUTCDate(dailyStartDateObj.getUTCDate() - 400);
   const dailyStart = dailyStartDateObj.toISOString().slice(0, 10);
 
-  // Try RPC summaries first to avoid 37,000+ repayments & 96,000+ historical loans pagination on Supabase Nano
+  // Try compact RPC summaries first to avoid 39k+ repayments & 138k+ historical loans transfer on Supabase
   type RepaymentsSummaryRpc = {
     monthly: [string, string, number, number][];
     daily: [string, string, number, number][];
@@ -694,7 +694,30 @@ export async function loadBoardDataset(
     prov_daily?: [string, string, number][];
   };
 
-  const [summaryData, rpcHistLoans] = await Promise.all([
+  type HistorySummaryRpc = {
+    hist_loan_ids: string[];
+    hist_only_loans: Array<{
+      source_loan_id: string;
+      segment_idx: number;
+      bucket_idx: number;
+      balance: number | string;
+      dpd: number;
+    }>;
+    snapshots: Record<string, string>;
+    delinq: [
+      string,
+      number,
+      string,
+      string,
+      string,
+      string,
+      number,
+      number,
+      number,
+    ][];
+  };
+
+  const [summaryData, historySummary, rpcHistLoans] = await Promise.all([
     (async (): Promise<RepaymentsSummaryRpc | null> => {
       try {
         const { data: rpcRes, error: rpcErr } = await supabase.rpc(
@@ -705,54 +728,101 @@ export async function loadBoardDataset(
             p_daily_start: dailyStart,
           },
         );
+        if (rpcErr) {
+          console.error(
+            "get_board_repayments_summary RPC failed:",
+            rpcErr.message,
+          );
+          return null;
+        }
         if (
-          !rpcErr &&
           rpcRes &&
           Array.isArray((rpcRes as { monthly?: unknown }).monthly)
         ) {
           return rpcRes as RepaymentsSummaryRpc;
         }
-      } catch {
-        // ignore and fallback
+      } catch (err) {
+        console.error("get_board_repayments_summary RPC threw:", err);
       }
       return null;
     })(),
-    (async (): Promise<BoardHistLoanInput[] | null> => {
+    (async (): Promise<HistorySummaryRpc | null> => {
       try {
         const { data: histRes, error: histErr } = await supabase.rpc(
-          "get_board_historical_loans",
+          "get_board_history_summary",
           {
             p_entity_id: entityId,
+            p_snapshot_id: currentSnap.id,
             p_asof: asof,
           },
         );
-        if (!histErr && Array.isArray(histRes)) {
-          return (
-            histRes as [string, string, number, number, number, number][]
-          ).map(
-            ([
-              snapshot_date,
-              source_loan_id,
-              segIdx,
-              bucket_idx,
-              balance,
-              dpd,
-            ]) => ({
-              snapshot_date,
-              source_loan_id,
-              segment: SEGMENTS[segIdx] ?? "Personal sin Garantía",
-              bucket_idx: Number(bucket_idx || 0),
-              balance: Number(balance || 0),
-              dpd: Number(dpd || 0),
-            }),
+        if (histErr) {
+          console.error(
+            "get_board_history_summary RPC failed:",
+            histErr.message,
           );
+          return null;
         }
-      } catch {
-        // ignore and fallback
+        if (
+          histRes &&
+          Array.isArray((histRes as { hist_loan_ids?: unknown }).hist_loan_ids)
+        ) {
+          return histRes as HistorySummaryRpc;
+        }
+      } catch (err) {
+        console.error("get_board_history_summary RPC threw:", err);
       }
       return null;
     })(),
+    Promise.resolve(null as BoardHistLoanInput[] | null),
   ]);
+
+  // Legacy fallback RPC only if compact get_board_history_summary is unavailable
+  const fallbackRpcHistLoans: BoardHistLoanInput[] | null = historySummary
+    ? null
+    : rpcHistLoans ??
+      (await (async (): Promise<BoardHistLoanInput[] | null> => {
+        try {
+          const { data: histRes, error: histErr } = await supabase.rpc(
+            "get_board_historical_loans",
+            {
+              p_entity_id: entityId,
+              p_asof: asof,
+            },
+          );
+          if (histErr) {
+            console.error(
+              "get_board_historical_loans RPC failed:",
+              histErr.message,
+            );
+            return null;
+          }
+          if (Array.isArray(histRes)) {
+            return (
+              histRes as [string, string, number, number, number, number][]
+            ).map(
+              ([
+                snapshot_date,
+                source_loan_id,
+                segIdx,
+                bucket_idx,
+                balance,
+                dpd,
+              ]) => ({
+                snapshot_date,
+                source_loan_id,
+                segment: SEGMENTS[segIdx] ?? "Personal sin Garantía",
+                bucket_idx: Number(bucket_idx || 0),
+                balance: Number(balance || 0),
+                dpd: Number(dpd || 0),
+              }),
+            );
+          }
+        } catch (err) {
+          console.error("get_board_historical_loans RPC threw:", err);
+        }
+        return null;
+      })());
 
   // Fetch all required datasets with bounded concurrency to avoid exhausting pool
   const [
@@ -807,26 +877,39 @@ export async function loadBoardDataset(
       ),
     ),
 
-    // All historical snapshot open loans up to asof (via single RPC or fallback fetchAll)
-    rpcHistLoans
-      ? Promise.resolve(rpcHistLoans)
-      : fetchAll<BoardHistLoanInput>(
-          (from, to) =>
-            supabase
-              .from("portfolio_loans")
-              .select(
-                "snapshot_date, source_loan_id, segment, bucket_idx, balance, dpd",
-                { count: from === 0 ? "exact" : undefined },
-              )
-              .eq("entity_id", entityId)
-              .eq("is_open", true)
-              .lte("snapshot_date", asof)
-              .order("snapshot_date", { ascending: true })
-              .order("source_loan_id", { ascending: true })
-              .range(from, to),
-          1000,
-          2,
-        ),
+    // All historical snapshot open loans up to asof (compact summary RPC, legacy RPC, or fallback fetchAll)
+    historySummary
+      ? Promise.resolve(
+          (historySummary.hist_only_loans || []).map(
+            (h): BoardHistLoanInput => ({
+              snapshot_date: asof,
+              source_loan_id: h.source_loan_id,
+              segment: SEGMENTS[Number(h.segment_idx)] ?? "Personal sin Garantía",
+              bucket_idx: Number(h.bucket_idx || 0),
+              balance: Number(h.balance || 0),
+              dpd: Number(h.dpd || 0),
+            }),
+          ),
+        )
+      : fallbackRpcHistLoans
+        ? Promise.resolve(fallbackRpcHistLoans)
+        : fetchAll<BoardHistLoanInput>(
+            (from, to) =>
+              supabase
+                .from("portfolio_loans")
+                .select(
+                  "snapshot_date, source_loan_id, segment, bucket_idx, balance, dpd",
+                  { count: from === 0 ? "exact" : undefined },
+                )
+                .eq("entity_id", entityId)
+                .eq("is_open", true)
+                .lte("snapshot_date", asof)
+                .order("snapshot_date", { ascending: true })
+                .order("source_loan_id", { ascending: true })
+                .range(from, to),
+            1000,
+            2,
+          ),
 
     // Fallback real repayments (only if summary RPC was not available)
     summaryData
@@ -966,6 +1049,98 @@ export async function loadBoardDataset(
     batch,
     warnings,
   });
+
+  if (historySummary) {
+    const finalLoanPos = new Map<string, number>();
+    dataset.loanIds.forEach((id, idx) => finalLoanPos.set(id, idx));
+
+    // Remap compact historical snapshot strings onto final dataset.loanIds positions
+    const histLoanIds = historySummary.hist_loan_ids;
+    const histToFinalPos = new Int32Array(histLoanIds.length).fill(-1);
+    for (let i = 0; i < histLoanIds.length; i++) {
+      const pos = finalLoanPos.get(histLoanIds[i]);
+      if (pos !== undefined) histToFinalPos[i] = pos;
+    }
+
+    const totalLen = dataset.loanIds.length;
+    const remappedSnapshots: Record<string, string> = {};
+    for (const date of [...snapshotDates].sort()) {
+      const rawVec = historySummary.snapshots[date];
+      if (!rawVec) {
+        remappedSnapshots[date] = ".".repeat(totalLen);
+        continue;
+      }
+      const chars = new Array<string>(totalLen).fill(".");
+      const n = Math.min(rawVec.length, histToFinalPos.length);
+      for (let i = 0; i < n; i++) {
+        const ch = rawVec[i];
+        if (ch !== ".") {
+          const dest = histToFinalPos[i];
+          if (dest >= 0) chars[dest] = ch;
+        }
+      }
+      remappedSnapshots[date] = chars.join("");
+    }
+    dataset.snapshots = remappedSnapshots;
+
+    // Remap aggregated delinquency rows to dataset.combos indices
+    const fidx = {
+      tg: new Map(dataset.filtVals.tg.map((v, i) => [v, i])),
+      tc: new Map(dataset.filtVals.tc.map((v, i) => [v, i])),
+      gc: new Map(dataset.filtVals.gc.map((v, i) => [v, i])),
+      mr: new Map(dataset.filtVals.mr.map((v, i) => [v, i])),
+    };
+    const comboKeyMap = new Map<string, number>();
+    dataset.combos.forEach((c, idx) => {
+      comboKeyMap.set(`${c[0]}|${c[1]}|${c[2]}|${c[3]}|${c[4]}`, idx);
+    });
+
+    const delinqMap = new Map<
+      string,
+      { d30: number; d90: number; tot: number }
+    >();
+    for (const [sd, segIdx, tg, tc, gc, mr, d30, d90, tot] of historySummary.delinq) {
+      const tgIdx = fidx.tg.get(tg || SIN_DATO) ?? dataset.filtVals.tg.length - 1;
+      const tcIdx = fidx.tc.get(tc || SIN_DATO) ?? dataset.filtVals.tc.length - 1;
+      const gcIdx = fidx.gc.get(gc || SIN_DATO) ?? dataset.filtVals.gc.length - 1;
+      const mrIdx = fidx.mr.get(mr || SIN_DATO) ?? dataset.filtVals.mr.length - 1;
+      const cKey = `${segIdx}|${tgIdx}|${tcIdx}|${gcIdx}|${mrIdx}`;
+      let ci = comboKeyMap.get(cKey);
+      if (ci === undefined) {
+        ci = dataset.combos.length;
+        dataset.combos.push([segIdx, tgIdx, tcIdx, gcIdx, mrIdx]);
+        comboKeyMap.set(cKey, ci);
+      }
+      const dKey = `${sd}|${ci}`;
+      const cur = delinqMap.get(dKey) || { d30: 0, d90: 0, tot: 0 };
+      cur.d30 += Number(d30 || 0);
+      cur.d90 += Number(d90 || 0);
+      cur.tot += Number(tot || 0);
+      delinqMap.set(dKey, cur);
+    }
+
+    const delinq: {
+      date: string;
+      ci: number;
+      d30: number;
+      d90: number;
+      tot: number;
+    }[] = [];
+    for (const [key, val] of delinqMap.entries()) {
+      const [date, ciStr] = key.split("|");
+      delinq.push({
+        date,
+        ci: parseInt(ciStr, 10),
+        d30: Math.round(val.d30 * 100) / 100,
+        d90: Math.round(val.d90 * 100) / 100,
+        tot: Math.round(val.tot * 100) / 100,
+      });
+    }
+    delinq.sort((a, b) =>
+      a.date === b.date ? a.ci - b.ci : a.date.localeCompare(b.date),
+    );
+    dataset.delinq = delinq;
+  }
 
   if (summaryData?.daily) {
     const loanPos = new Map<string, number>();
